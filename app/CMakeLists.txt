@@ -6,6 +6,7 @@ if(ANDROID)
   file(GLOB app_srcs CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/*.cpp)
   list(FILTER app_srcs EXCLUDE REGEX "/(launcher|webcheck)\\.cpp$")
   qt_add_executable(fugue-android ${app_srcs})
+  target_compile_options(fugue-android PRIVATE -fno-omit-frame-pointer)
   target_link_libraries(fugue-android PRIVATE
     fugue_shell fugue_audio fugue_net fugue_proto fugue_model fugue_skin fugue_canon fugue_account fugue_pager
     Qt6::Widgets Qt6::Network)

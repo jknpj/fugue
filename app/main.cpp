@@ -630,6 +630,51 @@ int clientMain(int argc, char** argv) {  // called by app/launcher.cpp's main() 
 #endif
         if (!err.isEmpty()) QTimer::singleShot(0, &app, [&] { app.exit(3); });
     });
+#ifdef Q_OS_ANDROID
+    quint64 androidChatSignalCount = 0;
+    quint64 androidMapFrameSignalCount = 0;
+    QObject::connect(&worker, &SessionWorker::skinLoaded, &win, [&] {
+        fugue::app::androidDiagCheckpoint(QStringLiteral("[android] GUI skinLoaded enter"));
+        fugue::shell::worldSkinLoaded(win, filt, skinSized);
+        std::fprintf(stderr, "[app] skin loaded (from world): %d controls\n%s", win.controlCount(),
+                     win.describe().toUtf8().constData());
+        fugue::app::androidDiagCheckpoint(QStringLiteral("[android] GUI skinLoaded exit"));
+    });
+    QObject::connect(&worker, &SessionWorker::chatLines, &win, [&](const QStringList& html) {
+        ++androidChatSignalCount;
+        fugue::app::androidDiagCheckpoint(
+            QStringLiteral("[android] GUI chatLines enter count=%1 lines=%2").arg(androidChatSignalCount).arg(html.size()));
+        win.appendChat(html);
+        fugue::app::androidDiagCheckpoint(
+            QStringLiteral("[android] GUI chatLines exit count=%1").arg(androidChatSignalCount));
+    });
+    // INFO control: tab, row and verb clicks are posted to the session thread.
+    QObject::connect(&worker, &SessionWorker::statView, &win, [&](const fugue::shell::StatView& v) {
+        fugue::app::androidDiagCheckpoint(QStringLiteral("[android] GUI statView enter"));
+        win.setStatView(v);
+        fugue::app::androidDiagCheckpoint(QStringLiteral("[android] GUI statView exit"));
+    });
+    QObject::connect(&worker, &SessionWorker::mapViewSize, &win, [&](int columns, int rows) {
+        fugue::app::androidDiagCheckpoint(
+            QStringLiteral("[android] GUI mapViewSize enter cols=%1 rows=%2").arg(columns).arg(rows));
+        win.setMapViewSize(columns, rows);
+        fugue::app::androidDiagCheckpoint(QStringLiteral("[android] GUI mapViewSize exit"));
+    });
+    QObject::connect(&worker, &SessionWorker::hoverName, &win, [&](const QString& name) {
+        fugue::app::androidDiagCheckpoint(
+            QStringLiteral("[android] GUI hoverName enter name=%1").arg(name.left(60)));
+        win.setHoverName(name);
+        fugue::app::androidDiagCheckpoint(QStringLiteral("[android] GUI hoverName exit"));
+    });
+    QObject::connect(&worker, &SessionWorker::mapFrameAvailable, &win, [&] {
+        ++androidMapFrameSignalCount;
+        fugue::app::androidDiagCheckpoint(
+            QStringLiteral("[android] GUI mapFrameAvailable enter count=%1").arg(androidMapFrameSignalCount));
+        win.mapFrameAvailable();
+        fugue::app::androidDiagCheckpoint(
+            QStringLiteral("[android] GUI mapFrameAvailable exit count=%1").arg(androidMapFrameSignalCount));
+    });
+#else
     QObject::connect(&worker, &SessionWorker::skinLoaded, &win, [&] {
         fugue::shell::worldSkinLoaded(win, filt, skinSized);
         std::fprintf(stderr, "[app] skin loaded (from world): %d controls\n%s", win.controlCount(),
@@ -641,11 +686,21 @@ int clientMain(int argc, char** argv) {  // called by app/launcher.cpp's main() 
     QObject::connect(&worker, &SessionWorker::mapViewSize, &win, &fugue::shell::SkinWindow::setMapViewSize);
     QObject::connect(&worker, &SessionWorker::hoverName, &win, &fugue::shell::SkinWindow::setHoverName);
     QObject::connect(&worker, &SessionWorker::mapFrameAvailable, &win, &fugue::shell::SkinWindow::mapFrameAvailable);
+#endif
     QObject::connect(&win, &fugue::shell::SkinWindow::mapPointer, &win,
                      [&](const fugue::shell::MapPointer& p) { worker.postMapPointer(p); });
     QObject::connect(&win, &fugue::shell::SkinWindow::mapMenuPicked, &win,
                      [&](quint64 token, int index) { worker.postMapMenuPick(token, index); });
+#ifdef Q_OS_ANDROID
+    QObject::connect(&worker, &SessionWorker::mapMenuReady, &win, [&](const fugue::shell::MapMenu& menu) {
+        fugue::app::androidDiagCheckpoint(
+            QStringLiteral("[android] GUI mapMenuReady enter token=%1 items=%2").arg(menu.token).arg(menu.items.size()));
+        win.showMapMenu(menu);
+        fugue::app::androidDiagCheckpoint(QStringLiteral("[android] GUI mapMenuReady exit"));
+    });
+#else
     QObject::connect(&worker, &SessionWorker::mapMenuReady, &win, &fugue::shell::SkinWindow::showMapMenu);
+#endif
 #ifdef FUGUE_RELEASE
     const QString autoPick;  // test hook, compiled out of release builds
 #else
@@ -716,7 +771,16 @@ int clientMain(int argc, char** argv) {  // called by app/launcher.cpp's main() 
         win.setWorldName(name);
     });
     // Window icon: the world's, else Fugue's (skin/winicon.h).
+#ifdef Q_OS_ANDROID
+    QObject::connect(&worker, &SessionWorker::windowIcon, &win, [&](const QString& name, const QByteArray& bytes) {
+        fugue::app::androidDiagCheckpoint(
+            QStringLiteral("[android] GUI windowIcon enter name=%1 bytes=%2").arg(name.left(80)).arg(bytes.size()));
+        win.setSkinIcon(name, bytes);
+        fugue::app::androidDiagCheckpoint(QStringLiteral("[android] GUI windowIcon exit"));
+    });
+#else
     QObject::connect(&worker, &SessionWorker::windowIcon, &win, &fugue::shell::SkinWindow::setSkinIcon);
+#endif
     win.setSpaceCompleter([&](const QString& line, QString& out) { return worker.spaceCompletion(line, out); });
     QObject::connect(&win, &fugue::shell::SkinWindow::commandEntered, &win, [&](const QString& t) {
         std::fprintf(stderr, "[app] INPUT \"%s\"\n", t.toUtf8().constData());
@@ -765,7 +829,16 @@ int clientMain(int argc, char** argv) {  // called by app/launcher.cpp's main() 
     };
     // The player's per-server macro list follows the window to a linked server, and stays across a link to the same one.
     fugue::shell::ServerKey serverKey(QString::fromStdString(cfg.host), cfg.port);
+#ifdef Q_OS_ANDROID
+    QObject::connect(&worker, &SessionWorker::worldAddress, &win, [&](const QString& host, quint16 port) {
+        fugue::app::androidDiagCheckpoint(
+            QStringLiteral("[android] GUI worldAddress enter host=%1 port=%2").arg(host).arg(port));
+        serverKey.moved(host, port);
+        fugue::app::androidDiagCheckpoint(QStringLiteral("[android] GUI worldAddress exit"));
+    });
+#else
     QObject::connect(&worker, &SessionWorker::worldAddress, &serverKey, &fugue::shell::ServerKey::moved);
+#endif
     // window.hubStorage is kept per server too, under the web storage the cache clear wipes.
     auto hubStorePath = [&](const std::string& host, int port) {
         return QString::fromStdString(macroDir + "/web/hub/" + fugue::skin::worldKeyFor(host, port) + ".json");

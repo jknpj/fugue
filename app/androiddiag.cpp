@@ -12,14 +12,17 @@
 #include <cerrno>
 #include <chrono>
 #include <csignal>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <fcntl.h>
+#include <link.h>
 #include <string>
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <unistd.h>
+#include <unwind.h>
 
 namespace fugue::app {
 namespace {
@@ -29,6 +32,24 @@ QtMessageHandler g_prevHandler = nullptr;
 std::chrono::steady_clock::time_point g_started{};
 bool g_startedValid = false;
 bool g_previousRunCrashed = false;
+
+// Loaded-module snapshot for the async-signal-safe crash handler: fixed storage, written once at startup.
+constexpr int kMaxModules = 96;
+constexpr int kMaxModuleName = 128;
+constexpr int kMaxCrashFrames = 32;
+struct ModuleEntry {
+    uintptr_t base = 0;  // dlpi_addr (load bias): pc - base is the ELF-relative address for llvm-symbolizer
+    uintptr_t start = 0;
+    uintptr_t end = 0;
+    char name[kMaxModuleName] = {};
+};
+ModuleEntry g_modules[kMaxModules];
+int g_moduleCount = 0;
+
+struct UnwindState {
+    uintptr_t pcs[kMaxCrashFrames];
+    int count = 0;
+};
 
 long currentTid() {
     return long(::syscall(SYS_gettid));
@@ -57,21 +78,105 @@ void appendDigits(char* buf, size_t& n, unsigned value) {
     while (k) buf[n++] = tmp[--k];
 }
 
+void appendStr(char* buf, size_t& n, size_t cap, const char* s) {
+    while (*s && n + 1 < cap) buf[n++] = *s++;
+}
+
+void appendHex(char* buf, size_t& n, size_t cap, uintptr_t value) {
+    static const char digits[] = "0123456789abcdef";
+    char tmp[2 * sizeof(uintptr_t) + 1];
+    int k = 0;
+    do {
+        tmp[k++] = digits[value & 0xf];
+        value >>= 4;
+    } while (value && k < int(sizeof tmp));
+    while (k > 0 && n + 2 < cap) buf[n++] = tmp[--k];
+}
+
+const ModuleEntry* moduleForPc(uintptr_t pc) {
+    for (int i = 0; i < g_moduleCount; ++i) {
+        const ModuleEntry& m = g_modules[i];
+        if (pc >= m.start && pc < m.end) return &m;
+    }
+    return nullptr;
+}
+
+_Unwind_Reason_Code unwindCallback(struct _Unwind_Context* ctx, void* arg) {
+    auto* st = static_cast<UnwindState*>(arg);
+    if (st->count >= kMaxCrashFrames) return _URC_END_OF_STACK;
+    const uintptr_t pc = uintptr_t(_Unwind_GetIP(ctx));
+    if (pc) st->pcs[st->count++] = pc;
+    return _URC_NO_REASON;
+}
+
 void crashSignalHandler(int sig) {
-    char buf[96];
+    char buf[160];
     size_t n = 0;
-    const char prefix[] = "\n=== CRASH: signal ";
-    for (char c : prefix) buf[n++] = c;
+    appendStr(buf, n, sizeof buf, "\n=== CRASH: signal ");
     appendDigits(buf, n, unsigned(sig));
-    const char suffix[] = " ===\n";
-    for (char c : suffix) buf[n++] = c;
+    appendStr(buf, n, sizeof buf, " tid=");
+    appendDigits(buf, n, unsigned(currentTid()));
+    appendStr(buf, n, sizeof buf, " ===\n");
     rawWrite(g_logFd >= 0 ? g_logFd : STDERR_FILENO, buf, n);
+
+    UnwindState st;
+    _Unwind_Backtrace(unwindCallback, &st);  // no allocation; unwinds the crashing thread's stack
+    for (int i = 0; i < st.count; ++i) {
+        const uintptr_t pc = st.pcs[i];
+        const ModuleEntry* mod = moduleForPc(pc);
+        char line[320];
+        size_t k = 0;
+        appendStr(line, k, sizeof line, "  #");
+        appendDigits(line, k, unsigned(i));
+        appendStr(line, k, sizeof line, " pc=0x");
+        appendHex(line, k, sizeof line, pc);
+        if (mod) {
+            appendStr(line, k, sizeof line, " module=");
+            appendStr(line, k, sizeof line, mod->name);
+            appendStr(line, k, sizeof line, " +0x");
+            appendHex(line, k, sizeof line, pc - mod->base);
+        } else {
+            appendStr(line, k, sizeof line, " unknown");
+        }
+        appendStr(line, k, sizeof line, "\n");
+        rawWrite(g_logFd >= 0 ? g_logFd : STDERR_FILENO, line, k);
+    }
     // Restore the default disposition and re-raise so Android records the native crash.
     struct sigaction sa {};
     sa.sa_handler = SIG_DFL;
     sigemptyset(&sa.sa_mask);
     ::sigaction(sig, &sa, nullptr);
     ::raise(sig);
+}
+
+int moduleSnapshotCallback(struct dl_phdr_info* info, size_t, void*) {
+    if (!info || g_moduleCount >= kMaxModules) return 0;
+    uintptr_t lo = UINTPTR_MAX, hi = 0;
+    for (int i = 0; i < info->dlpi_phnum; ++i) {
+        const auto& ph = info->dlpi_phdr[i];
+        if (ph.p_type != PT_LOAD) continue;
+        const uintptr_t v = uintptr_t(ph.p_vaddr);
+        if (v < lo) lo = v;
+        const uintptr_t e = v + uintptr_t(ph.p_memsz);
+        if (e > hi) hi = e;
+    }
+    if (lo == UINTPTR_MAX) return 0;
+    ModuleEntry& m = g_modules[g_moduleCount];
+    m.base = uintptr_t(info->dlpi_addr);
+    m.start = m.base + lo;
+    m.end = m.base + hi;
+    const char* name = (info->dlpi_name && info->dlpi_name[0]) ? info->dlpi_name : "main";
+    const char* base = name;
+    for (const char* p = name; *p; ++p)
+        if (*p == '/') base = p + 1;
+    size_t k = 0;
+    while (base[k] && k + 1 < kMaxModuleName) {
+        m.name[k] = base[k];
+        ++k;
+    }
+    m.name[k] = '\0';
+    ++g_moduleCount;
+    return 0;
 }
 
 void terminateHandler() {
@@ -191,6 +296,9 @@ void androidDiagSetup(const QString& stateDir) {
                  QSysInfo::kernelType().toUtf8().constData(), QSysInfo::kernelVersion().toUtf8().constData());
     std::fprintf(stderr, "[android] stateDir=%s log=%s\n", stateDir.toUtf8().constData(),
                  logPath.toUtf8().constData());
+    g_moduleCount = 0;
+    ::dl_iterate_phdr(moduleSnapshotCallback, nullptr);
+    std::fprintf(stderr, "[android] modules snapshotted=%d\n", g_moduleCount);
     std::fflush(stderr);
 
     g_prevHandler = qInstallMessageHandler(qtMessageHandler);

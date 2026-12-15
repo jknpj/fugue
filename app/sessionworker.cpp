@@ -43,6 +43,9 @@
 #include "shell/recipefiler.h"
 #include "skin/skinfeed.h"
 #include "skin/winicon.h"
+#ifdef Q_OS_ANDROID
+#include "app/androiddiag.h"
+#endif
 
 using namespace fugue;
 
@@ -217,11 +220,27 @@ net::SessionEnding SessionWorker::runSession(net::Session& s, bool first, bool a
     };
     std::vector<MapChoice> mapChoices;
     int menuZ = 0;
+#ifdef Q_OS_ANDROID
+    bool androidAfterLogin = false;
+    int androidFrameTraceCount = 0;
+    quint64 androidMapEmitCount = 0;
+    auto androidTraceMapEmit = [&](const char* where) {
+        ++androidMapEmitCount;
+        fugue::app::androidDiagCheckpoint(QStringLiteral("[android] worker: emit mapFrameAvailable #%1 at %2")
+                                              .arg(androidMapEmitCount)
+                                              .arg(QString::fromLatin1(where)));
+    };
+#endif
     emit mapMenuReady(shell::MapMenu{});  // close any popup from the old world
     emit mapViewSize(0, 0);
     emit hoverName({});
     if (mapMetrics_) mapMetrics_->reset();
-    if (mapMailbox_ && mapMailbox_->publish(QImage(), QRect(), 0, 0)) emit mapFrameAvailable();
+    if (mapMailbox_ && mapMailbox_->publish(QImage(), QRect(), 0, 0)) {
+#ifdef Q_OS_ANDROID
+        androidTraceMapEmit("reset-main");
+#endif
+        emit mapFrameAvailable();
+    }
     shell::TurfMap turfMap;
     shell::EntityMap entityMap;
     struct NamedScene {
@@ -234,7 +253,12 @@ net::SessionEnding SessionWorker::runSession(net::Session& s, bool first, bool a
     std::map<uint64_t, std::unique_ptr<NamedScene>> namedScenes;
     if (mapRoutes_)
         for (const auto& route : mapRoutes_->snapshot())
-            if (route.mailbox->publish({}, {}, 0, 0)) emit mapFrameAvailable();
+            if (route.mailbox->publish({}, {}, 0, 0)) {
+#ifdef Q_OS_ANDROID
+                androidTraceMapEmit("reset-route");
+#endif
+                emit mapFrameAvailable();
+            }
     shell::MapVisibility mapVisibility;
     const auto traceSelector = qgetenv("FUGUE_ATOM_TRACE");
     auto atomTrace = traceSelector.isEmpty()
@@ -412,6 +436,15 @@ net::SessionEnding SessionWorker::runSession(net::Session& s, bool first, bool a
     uint64_t mapInputs = 0;
     s.setObserver([&](uint16_t type, ByteSpan body) {
         ++mapInputs;
+#ifdef Q_OS_ANDROID
+        if (androidAfterLogin && androidFrameTraceCount < 100) {
+            ++androidFrameTraceCount;
+            fugue::app::androidDiagCheckpoint(QStringLiteral("[android] worker frame %1 type=0x%2 len=%3")
+                                                  .arg(androidFrameTraceCount)
+                                                  .arg(type, 4, 16, QLatin1Char('0'))
+                                                  .arg(static_cast<qulonglong>(body.size())));
+        }
+#endif
         if (type == S2C::Resource) return;  // resource-pump frames are not model input
         if (rec_) rec_->s2c(type, body);
         // The handshake precedes this observer, including on a reboot/relogin.
@@ -622,6 +655,10 @@ net::SessionEnding SessionWorker::runSession(net::Session& s, bool first, bool a
     net::SessionEnding out;
     out.afterReboot = afterReboot;
     std::string err = afterReboot ? s.relogin() : s.connectAndLogin();
+#ifdef Q_OS_ANDROID
+    fugue::app::androidDiagCheckpoint(
+        QStringLiteral("[android] worker: connectAndLogin returned err=%1").arg(QString::fromStdString(err)));
+#endif
     if (first) emit loggedIn(QString::fromStdString(err));
     out.connected = s.stats().connected;
     if (!err.empty()) {
@@ -630,6 +667,10 @@ net::SessionEnding SessionWorker::runSession(net::Session& s, bool first, bool a
         return out;
     }
     out.loggedIn = true;
+#ifdef Q_OS_ANDROID
+    androidAfterLogin = true;
+    fugue::app::androidDiagCheckpoint(QStringLiteral("[android] worker: login ok; tracing first 100 server frames"));
+#endif
 
     uint64_t skinLoadsSeen = 0;
     uint64_t mapTextSkinGeneration = UINT64_MAX;
@@ -1384,8 +1425,12 @@ net::SessionEnding SessionWorker::runSession(net::Session& s, bool first, bool a
                     lastSprites = sprites;
                     if (mapMailbox_) {
                         if (mapMailbox_->publish(map.image, map.source, compositionStart, shell::MapMetrics::nowNs(),
-                                                 map.geometry, sprites))
+                                                 map.geometry, sprites)) {
+#ifdef Q_OS_ANDROID
+                            androidTraceMapEmit("main-map");
+#endif
                             emit mapFrameAvailable();
+                        }
                         if (atomTrace) {
                             ++diagnosticMapPublication;
                             diagnosticPublishedSprites = 0;
@@ -1430,8 +1475,12 @@ net::SessionEnding SessionWorker::runSession(net::Session& s, bool first, bool a
                     if (changed) {
                         state->last = frame;
                         if (route.mailbox->publish(frame.terrain.image, frame.terrain.source, namedStart, namedEnd,
-                                                   frame.terrain.geometry, frame.sprites))
+                                                   frame.terrain.geometry, frame.sprites)) {
+#ifdef Q_OS_ANDROID
+                            androidTraceMapEmit("named-map");
+#endif
                             emit mapFrameAvailable();
+                        }
                     }
                 }
             std::erase_if(namedScenes, [&](const auto& entry) { return !activeMaps.count(entry.first); });
@@ -1481,7 +1530,13 @@ net::SessionEnding SessionWorker::runSession(net::Session& s, bool first, bool a
         // Tell the GUI once when the skin (SkinText, or the .dmf resource SkinResource names) has loaded.
         if (feed.counters().skinLoads != skinLoadsSeen) {
             skinLoadsSeen = feed.counters().skinLoads;
+#ifdef Q_OS_ANDROID
+            fugue::app::androidDiagCheckpoint(QStringLiteral("[android] worker: emit skinLoaded enter"));
+#endif
             emit skinLoaded();
+#ifdef Q_OS_ANDROID
+            fugue::app::androidDiagCheckpoint(QStringLiteral("[android] worker: emit skinLoaded exit"));
+#endif
         }
         syncBrowseNames();
         if (QString n = QString::fromStdString(w.name); n != lastName) {
@@ -1497,7 +1552,16 @@ net::SessionEnding SessionWorker::runSession(net::Session& s, bool first, bool a
             log("window icon \"" + io.value + "\" -> " +
                 (!io.bytes.empty() ? std::to_string(io.bytes.size()) + " bytes"
                                    : std::string(io.none ? "none" : "not here yet")));
+#ifdef Q_OS_ANDROID
+            fugue::app::androidDiagCheckpoint(
+                QStringLiteral("[android] worker: emit windowIcon enter name=%1 bytes=%2")
+                    .arg(QString::fromStdString(io.name).left(80))
+                    .arg(static_cast<qulonglong>(io.bytes.size())));
+#endif
             emit windowIcon(QString::fromStdString(io.name), QByteArray(io.bytes.data(), int(io.bytes.size())));
+#ifdef Q_OS_ANDROID
+            fugue::app::androidDiagCheckpoint(QStringLiteral("[android] worker: emit windowIcon exit"));
+#endif
         }
         s.resources().prioritize(icon.takeWanted());
 
