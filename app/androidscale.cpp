@@ -1,4 +1,5 @@
-// Android-only: inset-aware fit-to-screen scaling before QApplication, and explicit window fill. See app/androidscale.h.
+// Android-only: inset-aware usable-window metrics before QApplication, native-density policy, and explicit window fill.
+// See app/androidscale.h.
 #include "app/androidscale.h"
 
 #ifdef Q_OS_ANDROID
@@ -19,12 +20,6 @@
 
 namespace fugue::app {
 namespace {
-
-// The design baseline the vgstation world skin is laid out in: mainwindow 640x440 plus menu bar/status strip (its pane
-// mapwindow.map is 640x480). Every world skin fits at or below this.
-constexpr double kDesignW = 640.0;
-constexpr double kDesignH = 480.0;
-constexpr double kMinFactor = 0.25;
 
 struct FitState {
     bool measured = false;
@@ -122,11 +117,7 @@ void androidApplyFitScale() {
     const double logicalH = double(usableH) / m.density;
     const double fullLogicalW = double(fullW) / m.density;
     const double fullLogicalH = double(fullH) / m.density;
-    const double stripDp = double(shell::kAndroidStripDp);
-    double fit = std::min({1.0, logicalW / kDesignW, (logicalH - stripDp) / kDesignH});
-    fit = std::clamp(fit, kMinFactor, 1.0);
-    // Round down to the 4 decimals written to the environment so the scale never exceeds the computed fit.
-    fit = std::floor(fit * 10000.0) / 10000.0;
+    const double fit = 1.0;  // native logical density: skin anchors adapt to the filled available window
 
     g_fit.measured = true;
     g_fit.usablePxW = usableW;
@@ -147,14 +138,14 @@ void androidApplyFitScale() {
     g_fit.fit = fit;
     g_fit.path = m.path;
 
-    qputenv("QT_SCALE_FACTOR", QByteArray::number(fit, 'f', 4));
-    // Qt 6 does not round global scale factors, but keep the policy explicit if nothing else asked for one.
-    if (qEnvironmentVariableIsEmpty("QT_SCALE_FACTOR_ROUNDING_POLICY"))
-        qputenv("QT_SCALE_FACTOR_ROUNDING_POLICY", "PassThrough");
-
+    // Do not set QT_SCALE_FACTOR: on Android the window fills the available screen and the world skin's anchors adapt
+    // to 794x319 dp at native density. Downscaling for height made all skin text tiny and left the desk-sized window
+    // in the corner. Leave the environment untouched so Qt uses native logical density (factor 1.0).
     androidDiagCheckpoint(
-        QStringLiteral("[android] scale setup: path=%1 fullPx=%2x%3 usablePx=%4x%5 insets=%6,%7,%8,%9 content=%10x%11 "
-                       "density=%12 usableDp=%13x%14 fullDp=%15x%16 design=640x480 stripDp=56 fit=%17 QT_SCALE_FACTOR=%18")
+        QStringLiteral("[android] scale setup: policy=native factor=%1 native=1 path=%2 fullPx=%3x%4 usablePx=%5x%6 "
+                       "insets=%7,%8,%9,%10 content=%11x%12 density=%13 usableDp=%14x%15 fullDp=%16x%17 "
+                       "stripDp=%18 QT_SCALE_FACTOR=unset")
+            .arg(fit, 0, 'f', 4)
             .arg(m.path)
             .arg(fullW)
             .arg(fullH)
@@ -171,8 +162,7 @@ void androidApplyFitScale() {
             .arg(logicalH, 0, 'f', 1)
             .arg(fullLogicalW, 0, 'f', 1)
             .arg(fullLogicalH, 0, 'f', 1)
-            .arg(fit, 0, 'f', 4)
-            .arg(fit, 0, 'f', 4));
+            .arg(shell::kAndroidStripDp));
 }
 
 void androidLogFitScale() {
@@ -191,8 +181,8 @@ void androidLogFitScale() {
         const double expectedFullH = g_fit.fullLogicalH / g_fit.fit;
         const bool honored =
             std::abs(a.width() - expectedW) <= 2.0 && std::abs(a.height() - expectedH) <= 2.0;
-        androidDiagCheckpoint(QStringLiteral("[android] scale active: screen=%1x%2@%3,%4 avail=%5x%6@%7,%8 dpr=%9 "
-                                             "logicalDpi=%10 factor=%11 stripLogical=%12 path=%13 usablePx=%14x%15 "
+        androidDiagCheckpoint(QStringLiteral("[android] scale active: policy=native screen=%1x%2@%3,%4 avail=%5x%6@%7,%8 "
+                                             "dpr=%9 logicalDpi=%10 factor=%11 stripLogical=%12 path=%13 usablePx=%14x%15 "
                                              "fullPx=%16x%17 insets=%18,%19,%20,%21 content=%22x%23 usableDp=%24x%25 "
                                              "expectedAvail=%26x%27 expectedFull=%28x%29 honoredAvail=%30")
                                   .arg(g.width())

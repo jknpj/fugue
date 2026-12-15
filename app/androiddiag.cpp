@@ -288,25 +288,44 @@ QString readFugueLogCrashAware(const QString& path, int maxNormalLines, int maxC
     if (!f.open(QIODevice::ReadOnly)) return QStringLiteral("===== fugue.log (missing or unreadable) =====\n");
     QStringList lines = QString::fromUtf8(f.readAll()).split('\n');
     while (!lines.isEmpty() && lines.constLast().isEmpty()) lines.removeLast();
-    int crashIdx = -1;
+    // Only the current run (after the last RUN START) may select a crash trace; otherwise an old crash marker from a
+    // previous run would keep the viewer stuck on that stale trace instead of showing this run's lines.
+    int runStartIdx = -1;
     for (int i = 0; i < lines.size(); ++i)
+        if (lines[i].contains(QStringLiteral("=== RUN START"))) runStartIdx = i;
+    const int searchFrom = runStartIdx >= 0 ? runStartIdx + 1 : 0;
+    int crashIdx = -1;
+    for (int i = searchFrom; i < lines.size(); ++i)
         if (lines[i].contains(QStringLiteral("=== CRASH")) || lines[i].contains(QStringLiteral("=== TERMINATE")))
             crashIdx = i;
     if (crashIdx >= 0) {
-        // Always include the crash marker + frames through EOF, plus up to 120 preceding lines, capped ~maxCrashLines.
+        // Include the current run's crash marker + frames through EOF, plus up to 120 preceding lines, capped
+        // ~maxCrashLines; never reach back into a previous run.
         const int total = lines.size();
-        const int after = total - crashIdx;
         const int cap = qMax(40, maxCrashLines);
-        const int beforeBudget = qBound(0, cap - after, 120);
-        const int start = qMax(0, crashIdx - beforeBudget);
+        const int floorIdx = runStartIdx >= 0 ? runStartIdx : 0;
+        int start = qMax(floorIdx, crashIdx - 120);
+        if (total - start > cap) {
+            start = qMax(floorIdx, total - cap);
+            if (start > crashIdx) start = crashIdx;  // never drop the crash marker itself
+        }
         const int end = qMin(total, start + cap);
         const QStringList shown = lines.mid(start, end - start);
-        return QStringLiteral("===== fugue.log (Crash trace - marker at line %1 of %2; lines %3-%4) =====\n%5\n")
+        const QString scope = runStartIdx >= 0 ? QStringLiteral("current run") : QStringLiteral("whole log");
+        return QStringLiteral("===== fugue.log (Crash trace - %1; marker at line %2 of %3; lines %4-%5) =====\n%6\n")
+            .arg(scope)
             .arg(crashIdx + 1)
             .arg(total)
             .arg(start + 1)
             .arg(end)
             .arg(shown.join('\n'));
+    }
+    if (runStartIdx >= 0) {
+        QStringList current = lines.mid(runStartIdx);
+        if (current.size() > maxNormalLines) current = current.mid(current.size() - maxNormalLines);
+        return QStringLiteral("===== fugue.log (current run, last %1 lines) =====\n%2\n")
+            .arg(current.size())
+            .arg(current.join('\n'));
     }
     if (lines.size() > maxNormalLines) lines = lines.mid(lines.size() - maxNormalLines);
     return QStringLiteral("===== fugue.log (last %1 lines) =====\n%2\n").arg(lines.size()).arg(lines.join('\n'));

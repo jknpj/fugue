@@ -647,6 +647,9 @@ int clientMain(int argc, char** argv) {  // called by app/launcher.cpp's main() 
     QObject::connect(&worker, &SessionWorker::skinLoaded, &win, [&] {
         fugue::app::androidDiagCheckpoint(QStringLiteral("[android] GUI skinLoaded enter"));
         fugue::shell::worldSkinLoaded(win, filt, skinSized);
+        // Keep the window at QScreen::availableGeometry across world skin loads/rebuilds (worldSkinLoaded no longer
+        // resizes to designSize on Android).
+        fugue::app::androidFillWindow(&win, "skinLoaded");
         std::fprintf(stderr, "[app] skin loaded (from world): %d controls\n%s", win.controlCount(),
                      win.describe().toUtf8().constData());
         fugue::app::androidDiagCheckpoint(QStringLiteral("[android] GUI skinLoaded exit"));

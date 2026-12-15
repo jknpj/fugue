@@ -1,4 +1,4 @@
-// Android-only uniform fit-to-screen scaling for the desktop-sized skin (640x480 baseline). Desktop does not compile this.
+// Android-only window metrics/window-fill helper and fit-scale policy. Desktop does not compile this.
 #pragma once
 #include <QtGlobal>
 
@@ -7,9 +7,10 @@ class QWidget;
 
 namespace fugue::app {
 
-// Reads the Android usable window metrics/insets before QApplication and sets QT_SCALE_FACTOR so the 640x480 skin
-// baseline plus the reserved bottom movement strip fits the usable window area (excluding status/navigation/gesture
-// bars). An explicitly set QT_SCALE_FACTOR is never overridden. Logs metrics/factor through androidDiagCheckpoint.
+// Reads the Android usable window metrics/insets before QApplication for window-fill/logging. The policy is native
+// logical density: QT_SCALE_FACTOR is left unset (factor 1.0) so the world skin's anchored panes fill the window at
+// legible native font/map sizes while the reserved 56 dp movement strip stays physical 48 dp buttons. An explicitly
+// set QT_SCALE_FACTOR is never overridden. Logs metrics through androidDiagCheckpoint.
 void androidApplyFitScale();
 
 // After QApplication: logs the Qt screen geometry/available geometry, device pixel ratio and the expected available
