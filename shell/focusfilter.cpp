@@ -232,6 +232,27 @@ static std::string releaseSpecFor(const QKeyEvent* k, Qt::KeyboardModifiers pres
            ((pressMods & Qt::ShiftModifier) ? "SHIFT+" : "") + ((pressMods & Qt::AltModifier) ? "ALT+" : "") + key;
 }
 
+bool FocusFilter::virtualKeyPress(int qtKey, Qt::KeyboardModifiers mods) {
+    if (qtKey == Qt::Key_Shift || qtKey == Qt::Key_Control || qtKey == Qt::Key_Alt) return false;
+    if (pressMods_.contains(qtKey)) return true;  // already held
+    QKeyEvent synth(QEvent::KeyPress, qtKey, mods);
+    std::string spec = macroSpecFor(&synth, true);
+    if (spec.empty() || spec.back() == '+') return false;
+    modsNow_ = mods;
+    pressMods_[qtKey] = Held{mods, Zone::Map, nowMs()};
+    return route(Zone::Map, qtKey, mods, Ev::Press, spec);
+}
+
+bool FocusFilter::virtualKeyRelease(int qtKey, Qt::KeyboardModifiers mods) {
+    auto it = pressMods_.find(qtKey);
+    if (it == pressMods_.end()) return false;
+    const Held h = it.value();
+    pressMods_.erase(it);
+    modsNow_ = mods;
+    QKeyEvent synth(QEvent::KeyRelease, qtKey, mods);
+    return route(Zone::Map, qtKey, mods, Ev::Release, releaseSpecFor(&synth, h.mods));
+}
+
 bool FocusFilter::eventFilter(QObject* o, QEvent* ev) {
     if (ev->type() == QEvent::ApplicationDeactivate) {
         clientMenuHeld_.clear();

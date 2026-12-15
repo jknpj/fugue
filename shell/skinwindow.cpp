@@ -2,6 +2,9 @@
 #include "shell/macrodialog.h"
 #include "shell/mapmenu.h"
 #include "shell/mapwidget.h"
+#ifdef Q_OS_ANDROID
+#include "shell/androidcontrols.h"
+#endif
 #include <algorithm>
 #include <cctype>
 #include <cmath>
@@ -302,6 +305,9 @@ void SkinWindow::clearWidgets() {
     infos_.clear();
     browsers_.clear();
     map_ = nullptr;
+#ifdef Q_OS_ANDROID
+    movementPad_ = nullptr;  // child of the map just deleted
+#endif
     for (auto& [k, f] : floats_) delete f;
     floats_.clear();
     floatPos_.clear();
@@ -439,6 +445,28 @@ void SkinWindow::toggleClientMenu() {
         clientMenu_->popup(mapToGlobal(QPoint(0, menuBarHeight())));
 }
 
+#ifdef Q_OS_ANDROID
+void SkinWindow::setFocusFilter(FocusFilter* filter) {
+    focusFilter_ = filter;
+    updateMovementPad();
+}
+
+void SkinWindow::updateMovementPad() {
+    if (!focusFilter_ || !map_) return;
+    if (movementPad_ && movementPad_->parentWidget() == map_) {
+        movementPad_->setFilter(focusFilter_);
+        return;
+    }
+    delete movementPad_;
+    movementPad_ = new MovementPad(map_, focusFilter_);
+    connect(map_, &QObject::destroyed, this, [this, pad = movementPad_] {
+        if (movementPad_ == pad) movementPad_ = nullptr;
+    });
+    movementPad_->show();
+    movementPad_->raise();
+}
+#endif
+
 void SkinWindow::setMapMetricsVisible(bool visible) {
     mapMetricsVisible_ = visible;
     // The overlay measures the default map's frames; secondary maps (camera consoles) never show it.
@@ -489,6 +517,9 @@ QWidget* SkinWindow::makeWidget(const skin::Control& c) {
         w->setProperty("fugueZone", "map");
         w->setFocusPolicy(Qt::StrongFocus);
         if (!map_ && c.window + "." + c.name == live_->defaultMapId()) map_ = w;
+#ifdef Q_OS_ANDROID
+        if (defaultMap) updateMovementPad();
+#endif
     } else if (c.type == "INFO") {
         auto* sp = new StatPanelWidget(this);
         sp->setControlId(QString::fromStdString(c.window + "." + c.name));

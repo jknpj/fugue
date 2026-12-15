@@ -51,6 +51,10 @@ class QLabel;
 namespace fugue::shell {
 
 class BrowserPane;
+class FocusFilter;
+#ifdef Q_OS_ANDROID
+class MovementPad;
+#endif
 
 class SkinWindow : public QWidget {
     Q_OBJECT
@@ -89,6 +93,11 @@ public:
     // (`say` becomes `say "`) and true, or false to type a plain space. Unset means plain spaces.
     using SpaceCompleter = std::function<bool(const QString& line, QString& out)>;
     void setSpaceCompleter(SpaceCompleter c) { spaceCompleter_ = std::move(c); }
+#ifdef Q_OS_ANDROID
+    // The app's key router, for the on-screen movement pad. Held direction buttons become virtual arrow keys there.
+    void setFocusFilter(FocusFilter* filter);
+    void updateMovementPad();
+#endif
 
     void appendChat(const QStringList& html);
     void setOutputStyle(const QString& css);  // client.script's <STYLE> sheets, applied to every OUTPUT control
@@ -238,6 +247,10 @@ private:
     QMenuBar* bar_ = nullptr;
     QToolButton* sysBtn_ = nullptr;
     QMenu* clientMenu_ = nullptr;
+#ifdef Q_OS_ANDROID
+    FocusFilter* focusFilter_ = nullptr;
+    MovementPad* movementPad_ = nullptr;
+#endif
     QLabel* status_ = nullptr;
     QString hoverName_;  // status_'s text, kept while the skin hides the bar
     QString menuSig_;

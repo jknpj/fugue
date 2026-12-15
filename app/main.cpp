@@ -409,6 +409,9 @@ int clientMain(int argc, char** argv) {  // called by app/launcher.cpp's main() 
     fugue::shell::FocusFilter filt;
     filt.setClientWindow(&win);
     app.installEventFilter(&filt);
+#ifdef Q_OS_ANDROID
+    win.setFocusFilter(&filt);
+#endif
 
     worker.setLiveSkin(win.live());  // wire skin / winset / winget traffic drives the SAME live skin the window paints
     worker.setRscStore(win.rscStore());
