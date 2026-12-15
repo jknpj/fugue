@@ -240,7 +240,16 @@ bool FocusFilter::virtualKeyPress(int qtKey, Qt::KeyboardModifiers mods) {
     if (spec.empty() || spec.back() == '+') return false;
     modsNow_ = mods;
     pressMods_[qtKey] = Held{mods, Zone::Map, nowMs()};
-    return route(Zone::Map, qtKey, mods, Ev::Press, spec);
+    const bool routed = route(Zone::Map, qtKey, mods, Ev::Press, spec);
+    // A key bound both ways (a press binding and a +REP binding) leaves awaitRepeat set for the keyboard's first
+    // auto-repeat. A virtual key never receives one, so arm the same client repeat clock now (as that auto-repeat
+    // would): the first REP still comes from repeatTick after the normal 1.75-tick delay.
+    if (auto h = pressMods_.find(qtKey); h != pressMods_.end() && h->awaitRepeat) {
+        h->awaitRepeat = false;
+        h->downMs = nowMs();
+        startRepeat(qtKey);
+    }
+    return routed;
 }
 
 bool FocusFilter::virtualKeyRelease(int qtKey, Qt::KeyboardModifiers mods) {

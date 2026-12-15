@@ -178,6 +178,47 @@ private slots:
         rep.repeatTick(rep.nowMs() + 500);
         QCOMPARE(repFired(), QStringList());  // release stopped the hold
     }
+    // A virtual direction held on a key bound both ways (press plus +REP) arms the same client repeat clock that a
+    // real key's first keyboard auto-repeat would start; release and releaseHeld stop it and send the +UP binding.
+    void virtualKeyDualBindingRepeats() {
+        fugue::skin::MacroSet set;
+        fugue::skin::editUserMacro(set, "", "NORTH", "north-press");
+        fugue::skin::editUserMacro(set, "", "NORTH+REP", ".north");
+        fugue::skin::editUserMacro(set, "", "NORTH+UP", ".northup");
+        FocusFilter f;
+        f.setMacros(set);
+        QSignalSpy mac(&f, &FocusFilter::macroFired);
+        auto fired = [&] {
+            QStringList l;
+            for (const auto& a : mac) l << a.at(1).toString() + (a.at(2).toBool() ? "|up" : "");
+            mac.clear();
+            return l;
+        };
+        QVERIFY(f.virtualKeyPress(Qt::Key_Up));
+        QCOMPARE(fired(), QStringList({"north-press"}));
+        QVERIFY(f.virtualKeyRelease(Qt::Key_Up));  // release the initial press before testing the hold
+        QCOMPARE(fired(), QStringList({".northup|up"}));
+        // Dual press+REP: the virtual press arms the repeat clock instead of waiting for a keyboard auto-repeat.
+        QVERIFY(f.virtualKeyPress(Qt::Key_Up));
+        QCOMPARE(fired(), QStringList({"north-press"}));
+        f.repeatTick(f.nowMs() + 60);
+        QCOMPARE(fired(), QStringList());  // still inside the rounded-up 1.75-tick start delay (175 ms)
+        f.repeatTick(f.nowMs() + 200);
+        QCOMPARE(fired(), QStringList({".north"}));
+        f.repeatTick(f.nowMs() + 300);
+        QCOMPARE(fired(), QStringList({".north"}));
+        QVERIFY(f.virtualKeyRelease(Qt::Key_Up));
+        QCOMPARE(fired(), QStringList({".northup|up"}));
+        f.repeatTick(f.nowMs() + 500);
+        QCOMPARE(fired(), QStringList());  // release stopped the repeats
+        // Focus loss / cancellation releases the virtual hold through releaseHeld and stops its repeats too.
+        QVERIFY(f.virtualKeyPress(Qt::Key_Up));
+        QCOMPARE(fired(), QStringList({"north-press"}));
+        f.releaseHeld("focus lost");
+        QCOMPARE(fired(), QStringList({".northup|up"}));
+        f.repeatTick(f.nowMs() + 500);
+        QCOMPARE(fired(), QStringList());
+    }
     // A skin with no macro set: no key runs anything (stock), the default skin's arrows included.
     void noMacroSetMeansNoKeys() {
         FocusFilter f;
