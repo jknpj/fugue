@@ -50,7 +50,10 @@
 #include <QPointer>
 #include <signal.h>
 #include <cstdlib>
-#ifdef __linux__
+#ifdef Q_OS_ANDROID
+#include <QStandardPaths>
+#endif
+#if defined(__linux__) && !defined(__ANDROID__)
 #include <sys/prctl.h>
 #elif defined(__APPLE__)
 #include <sys/resource.h>
@@ -81,7 +84,7 @@ int clientMain(int argc, char** argv) {  // called by app/launcher.cpp's main() 
         if (prefetchMain(argc, argv, &prc)) return prc;
     }  // --prefetch: headless cache warm-up, no QApplication
 #ifdef FUGUE_RELEASE
-#ifdef __linux__
+#if defined(__linux__) && !defined(__ANDROID__)
     // A release client holds a bearer token in memory: refuse ptrace and /proc/<pid>/{environ,mem} reads.
     prctl(PR_SET_DUMPABLE, 0, 0, 0, 0);
 #elif defined(__APPLE__)
@@ -223,6 +226,7 @@ int clientMain(int argc, char** argv) {  // called by app/launcher.cpp's main() 
     std::optional<std::string> target;
     std::string terr;
     if (rawTarget.empty()) {
+#ifndef Q_OS_ANDROID
         switch (fugue::pager::noTargetAction(preQtArgs.size() + 1, ds)) {
             case fugue::pager::NoTarget::QuietExit: return 0;  // DreamSeeker opens no window and exits
             case fugue::pager::NoTarget::Usage:
@@ -233,6 +237,7 @@ int clientMain(int argc, char** argv) {  // called by app/launcher.cpp's main() 
             case fugue::pager::NoTarget::OpenLocation:  // DreamSeeker's lone "Open Location" box
                 break;
         }
+#endif
         // Like stock DreamSeeker with no argument: one dialog, OK joins the address, Escape exits. The prompt text is
         // stock's, minus the hub identifier Fugue refuses (pager/target.h).
         QString prompt = "Enter the server/port identifier (eg: foobar.com:5000) you would like to visit.";
@@ -768,3 +773,27 @@ int clientMain(int argc, char** argv) {  // called by app/launcher.cpp's main() 
     }
     return rc;
 }
+
+#if defined(Q_OS_ANDROID)
+// Android entry: launch the client directly in-process. There is no pager/launcher subprocess, no argv mode
+// dispatch, no tray, and no prctl/proc-self probe; the state dir lives in app-private storage.
+int main(int argc, char** argv) {
+    fugue::shell::settleGpuBackend();  // forces opengl/GLES on Android (shell/gpubackend.h)
+    QCoreApplication::setOrganizationName("Fugue");
+    QCoreApplication::setApplicationName("Fugue");
+    QString stateDir = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
+    if (stateDir.isEmpty()) stateDir = QDir::homePath() + "/.fugue";
+    QDir().mkpath(stateDir);
+    std::fprintf(stderr, "[app] android state dir: %s\n", stateDir.toUtf8().constData());
+    std::vector<std::string> args{argc > 0 && argv[0] ? argv[0] : "fugue-android"};
+    args.push_back("--state-dir");
+    args.push_back(stateDir.toStdString());
+    for (int i = 1; i < argc; i++)
+        if (argv[i]) args.push_back(argv[i]);
+    std::vector<char*> cargv;
+    cargv.reserve(args.size() + 1);
+    for (std::string& a : args) cargv.push_back(a.data());
+    cargv.push_back(nullptr);
+    return clientMain(int(cargv.size()) - 1, cargv.data());
+}
+#endif

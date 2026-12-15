@@ -85,6 +85,10 @@ int gpuProbeChild(int& argc, char** argv) {
     return rhi ? 0 : 1;
 }
 bool gpuBackendWorks(const QByteArray& backend) {
+#ifdef Q_OS_ANDROID
+    Q_UNUSED(backend);
+    return true;  // no /proc/self/exe probe on Android; settleGpuBackend forces opengl
+#else
     QProcess child;
     QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
     env.insert("FUGUE_GPU_PROBE", "1");
@@ -97,6 +101,7 @@ bool gpuBackendWorks(const QByteArray& backend) {
     if (child.state() != QProcess::NotRunning) child.kill();
     if (!ok) qInfo("graphics probe: %s unusable", backend.constData());
     return ok;
+#endif
 }
 MapWidget::MapWidget(QWidget* parent) : QRhiWidget(parent) {
     // FUGUE_GPU_BACKEND picks the map's graphics API; start-up has settled it and Qt's own variable on one backend
