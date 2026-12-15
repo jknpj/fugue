@@ -51,7 +51,9 @@
 #include <signal.h>
 #include <cstdlib>
 #ifdef Q_OS_ANDROID
+#include <QMessageBox>
 #include <QStandardPaths>
+#include "app/androidstart.h"
 #endif
 #if defined(__linux__) && !defined(__ANDROID__)
 #include <sys/prctl.h>
@@ -223,10 +225,27 @@ int clientMain(int argc, char** argv) {  // called by app/launcher.cpp's main() 
                      ds.isServer ? " -isserver" : "", ds.debug ? " -debug" : "");
     // --connect wins over a DreamSeeker target. Both are normalised as the pager does (pager/target.h).
     std::string rawTarget = cp.isSet(oConnect) ? cp.value(oConnect).toStdString() : ds.target;
+#ifdef Q_OS_ANDROID
+    bool androidAccountGiven = false;
+    std::string androidAccount;
+#endif
     std::optional<std::string> target;
     std::string terr;
     if (rawTarget.empty()) {
-#ifndef Q_OS_ANDROID
+#ifdef Q_OS_ANDROID
+        QString stateDir = cp.value(oState);
+        if (stateDir.isEmpty()) stateDir = QDir::homePath() + "/.fugue";
+        const fugue::app::AndroidStartResult start = fugue::app::runAndroidStartDialog(stateDir);
+        if (start.action == fugue::app::AndroidStartResult::Cancel) return 0;
+        target = fugue::pager::parseTarget(start.target, &terr);
+        if (!target) {
+            std::fprintf(stderr, "fugue-qt: %s\n", terr.c_str());
+            return 2;
+        }
+        androidAccountGiven = true;
+        androidAccount = start.account;  // empty for Guest ("--account \"\"")
+        if (!start.keyTxtPath.empty()) qputenv("FUGUE_KEYTXT", QByteArray::fromStdString(start.keyTxtPath));
+#else
         switch (fugue::pager::noTargetAction(preQtArgs.size() + 1, ds)) {
             case fugue::pager::NoTarget::QuietExit: return 0;  // DreamSeeker opens no window and exits
             case fugue::pager::NoTarget::Usage:
@@ -237,7 +256,6 @@ int clientMain(int argc, char** argv) {  // called by app/launcher.cpp's main() 
             case fugue::pager::NoTarget::OpenLocation:  // DreamSeeker's lone "Open Location" box
                 break;
         }
-#endif
         // Like stock DreamSeeker with no argument: one dialog, OK joins the address, Escape exits. The prompt text is
         // stock's, minus the hub identifier Fugue refuses (pager/target.h).
         QString prompt = "Enter the server/port identifier (eg: foobar.com:5000) you would like to visit.";
@@ -251,6 +269,7 @@ int clientMain(int argc, char** argv) {  // called by app/launcher.cpp's main() 
             prompt = QString::fromStdString(terr) +
                      "\n\nEnter the server/port identifier (eg: foobar.com:5000) you would like to visit.";
         }
+#endif
     } else {
         target = fugue::pager::parseTarget(rawTarget, &terr);
         if (!target) {
@@ -276,9 +295,17 @@ int clientMain(int argc, char** argv) {  // called by app/launcher.cpp's main() 
     const bool testHook =
         qEnvironmentVariableIsSet("FUGUE_AUTO_PICK") || qEnvironmentVariableIsSet("FUGUE_AUTO_RIGHTCLICK");
 #endif
-    const fugue::pager::AccountRequest areq = fugue::pager::accountRequestFor(asDreamSeeker, ds, fopts, testHook);
-    if (areq.accountGiven != cp.isSet(oAccount) ||
-        areq.account != cp.value(oAccount).toStdString()) {  // the same parse, or no run
+    fugue::pager::AccountRequest areq = fugue::pager::accountRequestFor(asDreamSeeker, ds, fopts, testHook);
+    bool accountMismatch =
+        areq.accountGiven != cp.isSet(oAccount) || areq.account != cp.value(oAccount).toStdString();
+#ifdef Q_OS_ANDROID
+    if (androidAccountGiven) {  // Android start screen: explicit account, or empty for Guest
+        areq.accountGiven = true;
+        areq.account = androidAccount;
+        accountMismatch = false;
+    }
+#endif
+    if (accountMismatch) {  // the same parse, or no run
         std::fprintf(stderr,
                      "fugue-qt: internal error: --account read differently by QCommandLineParser and "
                      "pager::accountRequestFor\n");
@@ -287,6 +314,9 @@ int clientMain(int argc, char** argv) {  // called by app/launcher.cpp's main() 
     fugue::pager::AccountDecision ad = fugue::pager::decideAccount(areq);
     if (ad.kind == fugue::pager::AccountDecision::Fail) {
         std::fprintf(stderr, "account login: %s\n", ad.reason.c_str());
+#ifdef Q_OS_ANDROID
+        QMessageBox::warning(nullptr, QStringLiteral("Account sign-in failed"), QString::fromStdString(ad.reason));
+#endif
         return 2;
     }
     if (ad.kind == fugue::pager::AccountDecision::Account) {
@@ -784,6 +814,8 @@ int main(int argc, char** argv) {
     QString stateDir = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
     if (stateDir.isEmpty()) stateDir = QDir::homePath() + "/.fugue";
     QDir().mkpath(stateDir);
+    // Keep all HOME-relative account/identity/sid state in app-private storage too.
+    qputenv("HOME", stateDir.toUtf8());
     std::fprintf(stderr, "[app] android state dir: %s\n", stateDir.toUtf8().constData());
     std::vector<std::string> args{argc > 0 && argv[0] ? argv[0] : "fugue-android"};
     args.push_back("--state-dir");

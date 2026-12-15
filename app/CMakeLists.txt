@@ -25,6 +25,7 @@ endif()
 
 set(CMAKE_AUTOMOC ON)
 file(GLOB app_srcs CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/*.cpp)
+list(FILTER app_srcs EXCLUDE REGEX "/androidstart\\.cpp$")
 add_executable(fugue-qt ${app_srcs})
 target_link_libraries(fugue-qt PRIVATE fugue_shell fugue_audio fugue_net fugue_proto fugue_model fugue_skin fugue_canon fugue_account fugue_pager fugue_pager_ui
                       Qt6::Widgets Qt6::WebEngineWidgets Qt6::WebChannel)
