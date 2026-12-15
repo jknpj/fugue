@@ -25,6 +25,7 @@
 #include "shell/inputrouter.h"
 #include "shell/skinsync.h"
 #include "shell/skinwindow.h"
+#include "shell/webviewbridge.h"
 #include "shell/mapwidget.h"
 #include "skin/skinfeed.h"
 #include "skin/usermacros.h"
@@ -204,6 +205,41 @@ private slots:
         QCOMPARE(q.status, 204);
         QVERIFY(QTest::qWaitFor([&] { return topicSpy.count() == 1; }, 3000));
         QCOMPARE(topicSpy.at(0).at(0).toString(), QString("?_src_=chat&x=1"));
+    }
+    // Shared with browserpane_android.cpp: the real bridge snippet must be inline-script safe (a closing script tag in
+    // the JS is escaped) and inserted before page scripts after <head>, else after the doctype, else at the front.
+    void webViewBridgeSnippetEscapesAndInserts() {
+        const QString tag = fugueScriptTag(QStringLiteral("var s = '</script>';"));
+        QVERIFY(tag.startsWith("<script>"));
+        QVERIFY(tag.endsWith("</script>"));
+        QVERIFY(tag.contains("<\\/script>"));
+        QCOMPARE(tag.count(QStringLiteral("</script")), 1);  // only the wrapper's closing tag
+
+        const QString snippet = fugueBridgeSnippet("/secret/__bridge?pane=3", "127.0.0.1:1234", 9);
+        QVERIFY(snippet.startsWith("<script>"));
+        QVERIFY(snippet.endsWith("</script>"));
+        QVERIFY(snippet.contains("window.cef_to_byond = post"));
+        QVERIFY(snippet.contains("window.hubStorage"));
+        QVERIFY(snippet.contains("window.BYOND"));
+        QVERIFY(snippet.contains("var BR = '/secret/__bridge?pane=3', DOC = '9';"));
+        QVERIFY(snippet.contains("127.0.0.1:1234"));
+        QVERIFY(snippet.contains("byond://__ready"));
+
+        const QString headHtml = QStringLiteral(
+            "<!DOCTYPE html><html><HEAD data-x=\"1\"><script>pageEarly()</script></HEAD><body></body></html>");
+        const QString withHead = insertHtmlSnippet(headHtml, snippet);
+        QVERIFY(withHead.startsWith("<!DOCTYPE html>"));
+        QVERIFY(withHead.indexOf(snippet) > withHead.indexOf("<HEAD"));
+        QVERIFY(withHead.indexOf(snippet) < withHead.indexOf("pageEarly"));
+
+        const QString doctypeHtml =
+            QStringLiteral("<!DOCTYPE html><html><body><script>pageEarly()</script></body></html>");
+        const QString afterDoctype = insertHtmlSnippet(doctypeHtml, snippet);
+        QVERIFY(afterDoctype.startsWith("<!DOCTYPE html>"));
+        QVERIFY(afterDoctype.indexOf(snippet) < afterDoctype.indexOf("pageEarly"));
+
+        const QString bareHtml = QStringLiteral("<body><script>pageEarly()</script></body>");
+        QVERIFY(insertHtmlSnippet(bareHtml, snippet).startsWith(snippet));
     }
     void secondChanceForAFreshResource() {
         auto st = host->store();

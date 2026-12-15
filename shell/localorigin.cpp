@@ -1,4 +1,5 @@
 #include "shell/localorigin.h"
+#include "shell/webviewbridge.h"
 #include <QElapsedTimer>
 #include <QMimeDatabase>
 #include <QRandomGenerator>
@@ -13,26 +14,6 @@
 
 namespace fugue::shell {
 namespace {
-// Insert an HTML snippet before any page script: after <head...> when present, else after the doctype, else at the
-// front. The snippet is a complete <script>...</script> whose body already escapes any closing script tag.
-QByteArray insertPageSnippet(const QByteArray& html, const QString& snippet) {
-    if (snippet.isEmpty()) return html;
-    QString text = QString::fromUtf8(html);
-    const QRegularExpression head(QStringLiteral("<head\\b[^>]*>"), QRegularExpression::CaseInsensitiveOption);
-    const auto hm = head.match(text);
-    if (hm.hasMatch()) {
-        text.insert(hm.capturedEnd(), snippet);
-    } else {
-        const QRegularExpression doctype(QStringLiteral("<!doctype\\b[^>]*>"), QRegularExpression::CaseInsensitiveOption);
-        const auto dm = doctype.match(text);
-        if (dm.hasMatch())
-            text.insert(dm.capturedEnd(), snippet);
-        else
-            text.prepend(snippet);
-    }
-    return text.toUtf8();
-}
-
 // Split a raw query into the internal WebView parameters (pane/document) and the remaining pairs. Returns true when
 // either internal parameter was present.
 bool takeInternalQuery(const QString& raw, int* pane, quint64* document, QStringList* remaining) {
@@ -232,7 +213,7 @@ void LocalOrigin::process(const ConnP& c) {
             }
             if (injector_ && pane > 0 && document > 0) {
                 const QString snippet = injector_(pane, document);
-                if (!snippet.isEmpty()) page = insertPageSnippet(page, snippet);
+                if (!snippet.isEmpty()) page = insertHtmlSnippet(QString::fromUtf8(page), snippet).toUtf8();
             }
         }
         st_.pages++;

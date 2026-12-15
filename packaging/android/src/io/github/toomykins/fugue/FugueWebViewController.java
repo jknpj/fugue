@@ -179,7 +179,14 @@ public final class FugueWebViewController {
                 nativeOnLocalQuery(mNativeId, url);
                 return true;
             }
-            return false;  // our page (including the initial internal pane/document query): let LocalOrigin serve it
+            if (hasInternalQuery(url))
+                return false;  // our own pane/document page load: let LocalOrigin serve it with the injected bridge
+            // A page-initiated navigation to a local-origin URL without our internal parameters (e.g. <a href="self.html">):
+            // cancel the raw navigation and let C++ re-issue it with a fresh document id so LocalOrigin injects the bridge
+            // before the new page's scripts, just like WebEngine's DocumentCreation script. Served assets also pass through
+            // C++ and are loaded unchanged when they are not a published page.
+            nativeOnLocalNavigate(mNativeId, url);
+            return true;
         }
         if (scheme.equals("http") || scheme.equals("https") || scheme.equals("mailto") || scheme.equals("ftp")) {
             nativeOnExternalLink(mNativeId, url, gesture);
@@ -201,6 +208,21 @@ public final class FugueWebViewController {
             String key = Uri.decode(eq < 0 ? part : part.substring(0, eq));
             if (key.equals("__fuguePane") || key.equals("__fugueDocument")) continue;
             return true;
+        }
+        return false;
+    }
+
+    private static boolean hasInternalQuery(String url) {
+        int q = url.indexOf('?');
+        if (q < 0 || q == url.length() - 1) return false;
+        String hash = url.indexOf('#') >= 0 ? url.substring(url.indexOf('#')) : "";
+        String query = url.substring(q + 1, hash.isEmpty() ? url.length() : url.length() - hash.length());
+        if (query.isEmpty()) return false;
+        for (String part : query.split("&")) {
+            if (part.isEmpty()) continue;
+            int eq = part.indexOf('=');
+            String key = Uri.decode(eq < 0 ? part : part.substring(0, eq));
+            if (key.equals("__fuguePane") || key.equals("__fugueDocument")) return true;
         }
         return false;
     }
@@ -340,6 +362,7 @@ public final class FugueWebViewController {
 
     private native void nativeOnByondLink(long nativeId, String url);
     private native void nativeOnLocalQuery(long nativeId, String url);
+    private native void nativeOnLocalNavigate(long nativeId, String url);
     private native void nativeOnExternalLink(long nativeId, String url, boolean gesture);
     private native void nativeOnBlockedNavigation(long nativeId, String url);
     private native void nativeOnPageStarted(long nativeId, String url);

@@ -220,6 +220,7 @@ private:
     void setInputEnabledJava(bool enabled);
     void nativeByondLink(const QString& url);
     void nativeLocalQuery(const QString& url);
+    void nativeLocalNavigate(const QString& url);
     void nativeExternalLink(const QString& url, bool gesture);
     void nativeBlockedNavigation(const QString& url);
     void nativePageStarted(const QString& url);

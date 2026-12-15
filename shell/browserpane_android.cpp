@@ -36,6 +36,7 @@
 #include <memory>
 #include <utility>
 #include "shell/localorigin.h"
+#include "shell/webviewbridge.h"
 
 namespace fugue::shell {
 
@@ -86,135 +87,10 @@ QueryParts queryParts(const QString& raw) {
     return out;
 }
 
-// Same bridge script as browserpane.cpp, served by LocalOrigin into the page before its own scripts.
-QString bridgeScript(const QString& bridgeUrl, const QString& host, quint64 document) {
-    return QString(R"JS((function () {
-  'use strict';
-  if (location.host !== '%1') return;                 // a foreign page in a subframe gets nothing
-  if (window.__fugueBridge) return; window.__fugueBridge = 1;
-  if (!location.pathname.startsWith('%4')) return;
-  var BR = '%2', DOC = '%3';
-  function scoped(url) { return String(url) + (String(url).includes('?') ? '&' : '?') + '__fugueDocument=' + DOC; }
-  function post(url) {
-    try {
-      var x = new XMLHttpRequest();
-      x.open('POST', BR, true);
-      x.onload = function () { var t = x.responseText; if (t) { try { (0, eval)(t); } catch (e) {} } };
-      x.send(scoped(url));
-    } catch (e) {}
-  }
-  window.cef_to_byond = post;
-  function hubCall(op, key, value) {
-    return new Promise(function (resolve) {
-      var cbs = window.Byond && window.Byond.__callbacks__;
-      if (!cbs) { resolve(null); return; }
-      var i = cbs.length; cbs.push(resolve);
-      post('byond://hubStorage?op=' + encodeURIComponent(op) + '&key=' + encodeURIComponent(key == null ? '' : key) +
-           '&value=' + encodeURIComponent(value == null ? '' : value) + '&callback=Byond.__callbacks__[' + i + ']');
-    });
-  }
-  window.hubStorage = {
-    getItem: function (k) { return hubCall('get', k); }, setItem: function (k, v) { return hubCall('set', k, v); },
-    removeItem: function (k) { return hubCall('remove', k); }, clear: function () { return hubCall('clear'); }
-  };
-  // The native uppercase API is independent of tgui's mixed-case Byond helper.
-  // Serialize requests so winset/hide and geometry queries retain page order.
-  var tail = Promise.resolve(), serial = 0;
-  window.__fugueCallbacks = Object.create(null);
-  function request(url, answer) {
-    return tail = tail.catch(function () {}).then(function () {
-      return new Promise(function (resolve, reject) {
-        var key = 'c' + (++serial), x = new XMLHttpRequest();
-        if (answer) {
-          window.__fugueCallbacks[key] = resolve;
-          url += '&callback=__fugueCallbacks.' + key;
-        }
-        x.open('POST', BR, true); x.timeout = 10000;
-        function clean() { delete window.__fugueCallbacks[key]; }
-        x.onload = function () {
-          try { if (answer) { if (!x.responseText) throw new Error('Stale browser document'); (0, eval)(x.responseText); } else resolve(); }
-          catch (e) { reject(e); } finally { clean(); }
-        };
-        x.onerror = x.ontimeout = function () { clean(); reject(new Error('Browser bridge unavailable')); };
-        x.send(scoped(url));
-      });
-    });
-  }
-  function property(k) { return String(k).replace(/[A-Z]/g, function (c) { return '-' + c.toLowerCase(); }); }
-  // An object value is a size or position {x, y}, or a colour {value}.
-  function wsval(k, v) {
-    if (v == null) return '';
-    if (typeof v === 'object') {
-      if ('value' in v) return String(v.value);
-      if ('x' in v && 'y' in v) return v.x + (/size$/.test(k) ? 'x' : ',') + v.y;
-    }
-    return String(v);
-  }
-  function pairs(o) {
-    return Object.keys(o || {}).map(function (k) {
-      var key = property(k);
-      return encodeURIComponent(key) + '=' + encodeURIComponent(wsval(key, o[k]));
-    }).join('&');
-  }
-  var queued = 0;
-  function bounded(url, answer) {
-    if (queued >= 256 || url.length > 65536) return Promise.reject(new Error('Browser bridge queue full'));
-    queued++;
-    return request(url, answer).finally(function () { queued--; });
-  }
-  window.BYOND = {
-    winget: function (id, props) {
-      return bounded('byond://winget?id=' + encodeURIComponent(id || '') + '&property=' +
-        encodeURIComponent((Array.isArray(props) ? props : [props]).map(property).join(';')), true);
-    },
-    winset: function (id, props) { return bounded('byond://winset?id=' + encodeURIComponent(id || '') + '&' + pairs(props), false); },
-    command: function (c) { return window.BYOND.winset(null, { command: c }); },
-    topic: function (params) {
-      return bounded('byond://?' + Object.keys(params || {}).map(function (k) {
-        return encodeURIComponent(k) + '=' + encodeURIComponent(params[k] == null ? '' : params[k]);
-      }).join('&'), false);
-    }
-  };
-  // Synchronous, shared by trusted pages at this private world origin. This is
-  // session caching, not hubStorage's asynchronous, persisted account store.
-  window.domainStorage = window.localStorage;
-  document.dispatchEvent(new Event('byond-ready')); window.dispatchEvent(new Event('byond-ready'));
-  if (window.top !== window) return;
-  // READY: queued BEHIND the page's own ready handlers (jQuery runs them in registration order; this fires from
-  // DOMContentLoaded, which is before jQuery's own listener, so jQuery(fn) lands after everything the page registered
-  // while parsing). NOT the load event: load waits for every subresource, and on a cold join a chat page's fonts
-  // and stylesheets are still arriving.
-  function ready() { post('byond://__ready'); }
-  document.addEventListener('DOMContentLoaded', function () { if (window.jQuery) window.jQuery(ready); else ready(); });
-})();)JS")
-        .arg(host, bridgeUrl, QString::number(document), bridgeUrl.section("/__bridge", 0, 0) + '/');
-}
-
 QString bridgeSnippet(LocalOrigin* origin, int pane, quint64 document) {
     if (!origin || pane <= 0) return {};
     const QString bridge = QString("/%1/__bridge?pane=%2").arg(origin->secret()).arg(pane);
-    QString js = bridgeScript(bridge, QString("127.0.0.1:%1").arg(origin->port()), document);
-    js.replace(QStringLiteral("</script"), QStringLiteral("<\\/script"), Qt::CaseInsensitive);
-    return QStringLiteral("<script>") + js + QStringLiteral("</script>");
-}
-
-// Insert the injected bridge before the page's own scripts (after <head...>, else after doctype, else at the front).
-QString insertSnippet(const QString& html, const QString& snippet) {
-    if (snippet.isEmpty()) return html;
-    QString text = html;
-    const QRegularExpression head(QStringLiteral("<head\\b[^>]*>"), QRegularExpression::CaseInsensitiveOption);
-    const auto hm = head.match(text);
-    if (hm.hasMatch()) {
-        text.insert(hm.capturedEnd(), snippet);
-        return text;
-    }
-    const QRegularExpression doctype(QStringLiteral("<!doctype\\b[^>]*>"), QRegularExpression::CaseInsensitiveOption);
-    const auto dm = doctype.match(text);
-    if (dm.hasMatch())
-        text.insert(dm.capturedEnd(), snippet);
-    else
-        text.prepend(snippet);
-    return text;
+    return fugueBridgeSnippet(bridge, QString("127.0.0.1:%1").arg(origin->port()), document);
 }
 
 QString stripInternalForDisplay(const QUrl& url, int* pane = nullptr, quint64* document = nullptr) {
@@ -256,6 +132,9 @@ struct AndroidWebCallbacks {
     static void onLocalQuery(int id, const QString& url) {
         postToPane(id, [url](BrowserPane* p) { p->nativeLocalQuery(url); });
     }
+    static void onLocalNavigate(int id, const QString& url) {
+        postToPane(id, [url](BrowserPane* p) { p->nativeLocalNavigate(url); });
+    }
     static void onExternalLink(int id, const QString& url, bool gesture) {
         postToPane(id, [url, gesture](BrowserPane* p) { p->nativeExternalLink(url, gesture); });
     }
@@ -294,6 +173,9 @@ void JNICALL jniByondLink(JNIEnv* env, jobject, jlong id, jstring url) {
 }
 void JNICALL jniLocalQuery(JNIEnv* env, jobject, jlong id, jstring url) {
     AndroidWebCallbacks::onLocalQuery(int(id), jstringToQString(env, url));
+}
+void JNICALL jniLocalNavigate(JNIEnv* env, jobject, jlong id, jstring url) {
+    AndroidWebCallbacks::onLocalNavigate(int(id), jstringToQString(env, url));
 }
 void JNICALL jniExternalLink(JNIEnv* env, jobject, jlong id, jstring url, jboolean gesture) {
     AndroidWebCallbacks::onExternalLink(int(id), jstringToQString(env, url), gesture != JNI_FALSE);
@@ -334,6 +216,8 @@ const JNINativeMethod kNativeMethods[] = {
      reinterpret_cast<void*>(jniByondLink)},
     {const_cast<char*>("nativeOnLocalQuery"), const_cast<char*>("(JLjava/lang/String;)V"),
      reinterpret_cast<void*>(jniLocalQuery)},
+    {const_cast<char*>("nativeOnLocalNavigate"), const_cast<char*>("(JLjava/lang/String;)V"),
+     reinterpret_cast<void*>(jniLocalNavigate)},
     {const_cast<char*>("nativeOnExternalLink"), const_cast<char*>("(JLjava/lang/String;Z)V"),
      reinterpret_cast<void*>(jniExternalLink)},
     {const_cast<char*>("nativeOnBlockedNavigation"), const_cast<char*>("(JLjava/lang/String;)V"),
@@ -425,7 +309,7 @@ BrowserPane::BrowserPane(QWidget* parent, QWebEngineProfile*) : QWidget(parent),
     impl_->controllerId = gNextControllerId++;
     registerNativeMethodsOnce();
     if (!QNativeInterface::QAndroidApplication::isActivityContext()) {
-        logBrowser(QStringLiteral("pane=%1 create skipped: Android context is not an Activity").arg(impl_->controllerId));
+        logBrowser(QStringLiteral("controller=%1 create skipped: Android context is not an Activity").arg(impl_->controllerId));
         return;
     }
     QJniObject activity = QNativeInterface::QAndroidApplication::context();
@@ -435,27 +319,27 @@ BrowserPane::BrowserPane(QWidget* parent, QWebEngineProfile*) : QWidget(parent),
         static_cast<jlong>(impl_->controllerId));
     {
         QJniEnvironment env;
-        if (env.checkAndClearExceptions()) logBrowser(QStringLiteral("JNI exception creating WebView controller"));
+        if (env.checkAndClearExceptions()) logBrowser(QStringLiteral("controller=%1 JNI exception creating WebView controller").arg(impl_->controllerId));
     }
     if (!controller.isValid()) {
-        logBrowser(QStringLiteral("pane=%1 WebView controller creation failed").arg(impl_->controllerId));
+        logBrowser(QStringLiteral("controller=%1 WebView controller creation failed").arg(impl_->controllerId));
         return;
     }
     impl_->controller = controller;
     impl_->webView = controller.callObjectMethod("getWebView", "()Landroid/webkit/WebView;");
     if (!impl_->webView.isValid() || !impl_->webView.object()) {
-        logBrowser(QStringLiteral("pane=%1 WebView controller returned no WebView").arg(impl_->controllerId));
+        logBrowser(QStringLiteral("controller=%1 WebView controller returned no WebView").arg(impl_->controllerId));
         return;
     }
     gPanes.insert(impl_->controllerId, this);
     impl_->foreignWindow = QWindow::fromWinId(reinterpret_cast<WId>(impl_->webView.object()));
     if (!impl_->foreignWindow) {
-        logBrowser(QStringLiteral("pane=%1 QWindow::fromWinId failed for WebView").arg(impl_->controllerId));
+        logBrowser(QStringLiteral("controller=%1 QWindow::fromWinId failed for WebView").arg(impl_->controllerId));
         return;
     }
     impl_->container = QWidget::createWindowContainer(impl_->foreignWindow, this, Qt::Widget);
     if (!impl_->container) {
-        logBrowser(QStringLiteral("pane=%1 createWindowContainer failed").arg(impl_->controllerId));
+        logBrowser(QStringLiteral("controller=%1 createWindowContainer failed").arg(impl_->controllerId));
         return;
     }
     impl_->container->setFocusPolicy(Qt::StrongFocus);
@@ -465,7 +349,7 @@ BrowserPane::BrowserPane(QWidget* parent, QWebEngineProfile*) : QWidget(parent),
     layout->addWidget(impl_->container);
     impl_->created = true;
     impl_->controller.callMethod<void>("setBackgroundColor", "(I)V", static_cast<jint>(QColor(Qt::white).rgba()));
-    logBrowser(QStringLiteral("pane=%1 WebView created (controller=%2)").arg(paneId_).arg(impl_->controllerId));
+    logBrowser(QStringLiteral("WebView created controller=%1 (pane assigned on attach)").arg(impl_->controllerId));
 }
 
 BrowserPane::~BrowserPane() {
@@ -545,7 +429,7 @@ void BrowserPane::applyBackgroundColor(const QColor& c) {
 
 void BrowserPane::showHtml(const QString& html) {
     QString page = html;
-    if (origin_ && paneId_ > 0) page = insertSnippet(page, bridgeSnippet(origin_, paneId_, document_));
+    if (origin_ && paneId_ > 0) page = insertHtmlSnippet(page, bridgeSnippet(origin_, paneId_, document_));
     logBrowser(QStringLiteral("pane=%1 showHtml %2 bytes document=%3").arg(paneId_).arg(page.toUtf8().size()).arg(document_));
     if (impl_ && impl_->controller.isValid()) {
         const QString base = origin_ ? origin_->base() : QString();
@@ -674,6 +558,43 @@ void BrowserPane::nativeLocalQuery(const QString& url) {
     emit page_->topicQuery("?" + remaining);
 }
 
+void BrowserPane::nativeLocalNavigate(const QString& url) {
+    const QUrl u(url, QUrl::TolerantMode);
+    if (!origin_ || !origin_->owns(u)) {
+        logBrowser(QStringLiteral("pane=%1 local navigate ignored (foreign url) %2").arg(paneId_).arg(safeUrl(u)));
+        return;
+    }
+    const QueryParts q = queryParts(u.query(QUrl::FullyEncoded));
+    if (!q.remaining.isEmpty()) {
+        // Defensive: a non-internal query on a published page is a Topic, never a page navigation.
+        nativeLocalQuery(url);
+        return;
+    }
+    const QString file = origin_->fileOf(u);
+    if (origin_->hasPage(file)) {
+        ready_ = false;
+        ++document_;
+        emit page_->documentChanging();
+        QString target = origin_->urlFor(file) + QStringLiteral("?__fuguePane=%1&__fugueDocument=%2")
+                                                  .arg(paneId_)
+                                                  .arg(document_);
+        if (u.hasFragment()) target += QStringLiteral("#") + u.fragment(QUrl::FullyEncoded);
+        logBrowser(QStringLiteral("pane=%1 local navigate origin/%2 document=%3 (bridge re-injected)")
+                       .arg(paneId_)
+                       .arg(file.left(kLogUrlMax))
+                       .arg(document_));
+        page_->setUrl(QUrl(target));
+        loadToJava(target);
+    } else {
+        // A served asset path (browse_rsc or an unknown file): keep the browser's resource request working unchanged.
+        ready_ = false;
+        emit page_->documentChanging();
+        logBrowser(QStringLiteral("pane=%1 local navigate asset origin/%2").arg(paneId_).arg(file.left(kLogUrlMax)));
+        page_->setUrl(u);
+        loadToJava(u.toString(QUrl::FullyEncoded));
+    }
+}
+
 void BrowserPane::nativeExternalLink(const QString& url, bool gesture) {
     const QUrl u(url, QUrl::TolerantMode);
     logBrowser(QStringLiteral("pane=%1 external link gesture=%2 %3")
@@ -714,7 +635,7 @@ void BrowserPane::nativeReceivedError(int code, const QString& description, cons
                    .arg(paneId_)
                    .arg(code)
                    .arg(description.left(160))
-                   .arg(url.left(kLogUrlMax)));
+                   .arg(safeUrl(QUrl(url, QUrl::TolerantMode))));
 }
 
 void BrowserPane::nativeReceivedTitle(const QString& title) {
