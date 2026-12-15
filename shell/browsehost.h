@@ -160,6 +160,9 @@ private:
     QHash<QString, QString> hub_;
     QString hubPath_;
     QSet<QString> dropLogged_;
+#if !FUGUE_HTML_WEBENGINE
+    QHash<QString, QString> openHtml_;  // HTML backend none: window -> html for HeadlessAcks::collect
+#endif
 };
 
 }  // namespace fugue::shell

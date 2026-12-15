@@ -18,6 +18,7 @@
 // pane's find bar and is consumed, so neither the page nor a world macro sees it. A macro never fires from a
 // browser pane (shell/focusfilter.h), and the bar is a `fugueZone=other` widget for the same reason.
 #pragma once
+#if FUGUE_HTML_WEBENGINE
 #include <QStringList>
 #include <functional>
 #include <QWebEnginePage>
@@ -114,3 +115,79 @@ private:
 };
 
 }  // namespace fugue::shell
+#else
+// FUGUE_HTML_BACKEND=none: inert placeholder widget preserving the interface SkinWindow uses. No WebEngine headers
+// or types are compiled; browse() pages are answered by BrowseHost's HeadlessAcks path (shell/browsehost_none.cpp).
+#include <QColor>
+#include <QStringList>
+#include <QUrl>
+#include <QWidget>
+#include <functional>
+
+class QWebEngineProfile;
+class QLineEdit;
+
+namespace fugue::shell {
+
+class LocalOrigin;
+
+void registerSchemes();
+
+class BrowserPage : public QObject {
+    Q_OBJECT
+public:
+    explicit BrowserPage(QObject* parent = nullptr);
+    void setOrigin(LocalOrigin* o) { (void)o; }
+    QColor backgroundColor() const { return background_; }
+    void setBackgroundColor(const QColor& c) { background_ = c; }
+signals:
+    void byondLink(const QUrl& url);
+    void topicQuery(const QString& href);
+    void documentChanging();
+
+private:
+    QColor background_ = QColor(Qt::white);
+};
+
+class BrowserPane : public QWidget {
+    Q_OBJECT
+public:
+    explicit BrowserPane(QWidget* parent = nullptr, QWebEngineProfile* profile = nullptr);
+    void showHtml(const QString& html);
+    BrowserPage* page() const { return page_; }
+    BrowserPage* bpage() const { return page_; }
+
+    void attachOrigin(LocalOrigin* o, int paneId);
+    int paneId() const { return paneId_; }
+    void openFile(const QString& file);
+    void callPage(const QString& fn, const QStringList& args);
+    void evalWhenReady(const QString& js);
+    void markReady();
+    bool ready() const { return ready_; }
+    quint64 document() const { return document_; }
+    int callsRun() const { return callsRun_; }
+    QString name;
+
+    std::function<bool()> findAllowed;
+    void openFind();
+    void closeFind();
+    void findNext(bool backward);
+    bool findOpen() const;
+    QLineEdit* findField() const { return nullptr; }
+    QString findStatus() const;
+
+signals:
+    void byondLink(const QUrl& url);
+    void topicQuery(const QString& href);
+    void becameReady();
+
+private:
+    BrowserPage* page_ = nullptr;
+    LocalOrigin* origin_ = nullptr;
+    int paneId_ = 0, callsRun_ = 0;
+    bool ready_ = false;
+    quint64 document_ = 0;
+};
+
+}  // namespace fugue::shell
+#endif

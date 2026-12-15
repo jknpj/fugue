@@ -1,6 +1,8 @@
-# shell/: Qt Widgets + WebEngine UI layer. A STATIC library, not an
-# fugue_module OBJECT lib: it needs AUTOMOC and Qt6::Widgets/WebEngineWidgets. Only configured when those
-# components were found (top-level CMakeLists.txt), so the headless modules never depend on WebEngine.
+# shell/: Qt Widgets UI layer. A STATIC library, not a fugue_module OBJECT lib: it needs AUTOMOC and
+# Qt6::Widgets. The webengine HTML backend also needs Qt6::WebEngineWidgets/WebChannel; the none backend builds
+# inert placeholder panes with headless browser handshakes instead (browserpane_none.cpp/browsehost_none.cpp).
+# Only configured when the required components were found (top-level CMakeLists.txt), so headless modules never
+# depend on WebEngine.
 # Older Qt SDKs export GuiPrivate from Gui; newer SDKs provide it as a separate component.
 if(NOT TARGET Qt6::GuiPrivate)
   find_package(Qt6 6.7 REQUIRED COMPONENTS GuiPrivate)
@@ -9,10 +11,22 @@ find_package(Qt6 6.7 REQUIRED COMPONENTS ShaderTools)
 set(CMAKE_AUTOMOC ON)
 set(CMAKE_AUTORCC ON)   # fugue.qrc: Fugue's icon (shell/fugueicon.h)
 file(GLOB shell_srcs CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/*.cpp)
+if(FUGUE_HTML_BACKEND STREQUAL "webengine")
+  list(FILTER shell_srcs EXCLUDE REGEX "/(browserpane|browsehost)_none\\.cpp$")
+  set(_shell_html_libs Qt6::WebEngineWidgets Qt6::WebChannel)
+else()
+  list(FILTER shell_srcs EXCLUDE REGEX "/(browserpane|browsehost)\\.cpp$")
+  list(APPEND shell_srcs
+    ${CMAKE_CURRENT_SOURCE_DIR}/browserpane_none.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/browsehost_none.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/browserpane.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/browsehost.h)
+  set(_shell_html_libs "")
+endif()
 add_library(fugue_shell STATIC ${shell_srcs} ${CMAKE_CURRENT_SOURCE_DIR}/fugue.qrc)
 target_include_directories(fugue_shell PUBLIC ${PROJECT_SOURCE_DIR})
 # fugue_canon: model/json.cpp calls canon::str.
-target_link_libraries(fugue_shell PUBLIC fugue_skin fugue_render fugue_proto fugue_model fugue_net fugue_canon Qt6::Widgets Qt6::WebEngineWidgets Qt6::WebChannel Qt6::Network)
+target_link_libraries(fugue_shell PUBLIC fugue_skin fugue_render fugue_proto fugue_model fugue_net fugue_canon Qt6::Widgets ${_shell_html_libs} Qt6::Network)
 
 find_package(ZLIB REQUIRED) # bounded DMI PNG metadata decompression
 target_link_libraries(fugue_shell PRIVATE Qt6::GuiPrivate ZLIB::ZLIB)
@@ -21,6 +35,7 @@ qt_add_shaders(fugue_shell mapshaders
   GLSL "100es,120,150,300es,330"
   FILES shaders/grid.vert shaders/grid.frag shaders/sprite.vert shaders/sprite.frag)
 
+if(FUGUE_BUILD_TESTS)
 # Suites are compiled separately and linked into the shared test runner.
 set(CMAKE_AUTOMOC ON)
 # fugue_shell_test(<ctest name> <source stem> [<shards>])
@@ -291,3 +306,4 @@ fugue_shell_test(shell_chaticons chaticons_test)  # \icon[x] in chat: the IMG ta
 
 # Development-tree suites that need this directory's test functions and backend lists (absent from the release repository).
 include(${PROJECT_SOURCE_DIR}/cmake/devshell.cmake OPTIONAL)
+endif()

@@ -24,6 +24,25 @@ if(WIN32)
 endif()
 add_compile_definitions(FUGUE_VERSION="${PROJECT_VERSION}")   # fugue_version.h
 
+# HTML pane backend: desktop uses Qt WebEngine; Android has no WebEngine module and uses inert placeholder panes
+# with native headless browser handshakes (shell/browsehost_none.cpp, model/headlessacks.h).
+if(ANDROID)
+  set(FUGUE_HTML_BACKEND "none" CACHE STRING "HTML pane backend: webengine or none" FORCE)
+  if(NOT DEFINED QT_ANDROID_DEPLOYMENT_TYPE)
+    set(QT_ANDROID_DEPLOYMENT_TYPE "Debug" CACHE STRING "Android package deployment type: Debug (debug-signed APK) or Release")
+  endif()
+else()
+  set(FUGUE_HTML_BACKEND "webengine" CACHE STRING "HTML pane backend: webengine or none")
+endif()
+set_property(CACHE FUGUE_HTML_BACKEND PROPERTY STRINGS webengine none)
+if(FUGUE_HTML_BACKEND STREQUAL "webengine")
+  add_compile_definitions(FUGUE_HTML_WEBENGINE=1)
+elseif(FUGUE_HTML_BACKEND STREQUAL "none")
+  add_compile_definitions(FUGUE_HTML_WEBENGINE=0)
+else()
+  message(FATAL_ERROR "FUGUE_HTML_BACKEND must be webengine or none, got '${FUGUE_HTML_BACKEND}'")
+endif()
+
 # The metainfo must list the version being built. Android is not packaged as a Flatpak.
 if(NOT ANDROID)
   file(GLOB _metainfo ${CMAKE_CURRENT_SOURCE_DIR}/packaging/flatpak/*.metainfo.xml)
@@ -41,12 +60,19 @@ option(FUGUE_RELEASE "build the shippable fugue-qt (pager default, no dev hooks)
 
 # Headless-only build: just the Qt-free/Core modules, tools and tests (no window, no pager UI). This is an explicit opt-out;
 # without it a missing Qt Widgets/WebEngine/WebChannel is a configure ERROR, so nobody ends up with a build that silently
-# contains no application. Android has no Qt WebEngineWidgets/WebChannel, so it always builds the headless core here; the
-# Android application target is added separately.
+# contains no application.
 option(FUGUE_HEADLESS_ONLY "build only the headless modules, tools and tests (no window binary, no pager UI)" OFF)
-if(FUGUE_HEADLESS_ONLY OR ANDROID)
+if(FUGUE_HEADLESS_ONLY)
   set(FUGUE_BUILD_SHELL OFF CACHE BOOL "build shell/ and the fugue-qt window binary" FORCE)
 endif()
+
+# Test suites: desktop and headless builds keep building them; the Android app build does not register the QtTest runner.
+if(ANDROID)
+  set(_fugue_tests_default OFF)
+else()
+  set(_fugue_tests_default ON)
+endif()
+option(FUGUE_BUILD_TESTS "build the test suites and the fugue_tests runner" ${_fugue_tests_default})
 
 # Cap build parallelism: compile jobs for QtTest-heavy translation units are large (the heaviest measured about 860 MiB).
 # The default is one job per GiB of memory available at configure time, at most one per core. Override per build with
@@ -74,7 +100,9 @@ find_package(ZLIB)   # gzip bundles; optional
 enable_testing()
 include_directories(${CMAKE_CURRENT_SOURCE_DIR})   # includes are "net/cipher.h", "proto/registry.h", ...
 include(cmake/FugueModule.cmake)
-include(cmake/FugueTests.cmake)
+if(FUGUE_BUILD_TESTS)
+  include(cmake/FugueTests.cmake)
+endif()
 
 # Module rule: a module directory's CMakeLists.txt calls `fugue_module(<target>)`, which globs <dir>/*.cpp into an
 # OBJECT library (some modules add options or tools after it). New .cpp files need no edit to any shared list. A new
@@ -88,25 +116,40 @@ foreach(m model skin render audio account pager)
   endif()
 endforeach()
 
-# shell/ + app/ (Qt Widgets + WebEngine) are REQUIRED unless you opt out: -DFUGUE_HEADLESS_ONLY=ON (or -DFUGUE_BUILD_SHELL=OFF)
-# builds just the headless modules, tools and tests, which need no WebEngine.
-option(FUGUE_BUILD_SHELL "build shell/ and the fugue-qt window binary (needs Qt Widgets + WebEngineWidgets + WebChannel)" ON)
+# shell/ + app/ are REQUIRED unless you opt out: -DFUGUE_HEADLESS_ONLY=ON (or -DFUGUE_BUILD_SHELL=OFF) builds just the
+# headless modules, tools and tests. The default WebEngine backend needs Qt Widgets + WebEngineWidgets + WebChannel;
+# FUGUE_HTML_BACKEND=none needs only Qt Widgets + Network for the placeholder panes.
+option(FUGUE_BUILD_SHELL "build shell/ and the fugue-qt window binary (needs Qt Widgets + WebEngineWidgets + WebChannel on webengine)" ON)
 if(FUGUE_BUILD_SHELL)
-  find_package(Qt6 QUIET OPTIONAL_COMPONENTS Gui Widgets Network WebEngineWidgets WebChannel)
-  if(Qt6Widgets_FOUND AND Qt6WebEngineWidgets_FOUND AND Qt6WebChannel_FOUND)
-    add_subdirectory(shell)
-    add_subdirectory(app)
+  if(FUGUE_HTML_BACKEND STREQUAL "webengine")
+    find_package(Qt6 QUIET OPTIONAL_COMPONENTS Gui Widgets Network WebEngineWidgets WebChannel)
+    if(Qt6Widgets_FOUND AND Qt6WebEngineWidgets_FOUND AND Qt6WebChannel_FOUND)
+      add_subdirectory(shell)
+      add_subdirectory(app)
+    else()
+      message(FATAL_ERROR "fugue-qt: Qt6 Widgets, WebEngineWidgets and WebChannel are required to build the application "
+                          "(install the Qt6 WebEngine development packages), but were not all found. "
+                          "To build only the headless modules, tools and tests, configure with -DFUGUE_HEADLESS_ONLY=ON.")
+    endif()
   else()
-    message(FATAL_ERROR "fugue-qt: Qt6 Widgets, WebEngineWidgets and WebChannel are required to build the application "
-                        "(install the Qt6 WebEngine development packages), but were not all found. "
-                        "To build only the headless modules, tools and tests, configure with -DFUGUE_HEADLESS_ONLY=ON.")
+    find_package(Qt6 QUIET OPTIONAL_COMPONENTS Gui Widgets Network)
+    if(Qt6Widgets_FOUND AND Qt6Network_FOUND)
+      add_subdirectory(shell)
+      add_subdirectory(app)
+    else()
+      message(FATAL_ERROR "fugue-qt: Qt6 Widgets and Network are required to build the application with "
+                          "FUGUE_HTML_BACKEND=none, but were not all found. "
+                          "To build only the headless modules, tools and tests, configure with -DFUGUE_HEADLESS_ONLY=ON.")
+    endif()
   endif()
 endif()
-# tests/ is optional: built only when present.
-if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/tests/CMakeLists.txt)
+# tests/ is optional: built only when present and enabled.
+if(FUGUE_BUILD_TESTS AND EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/tests/CMakeLists.txt)
   add_subdirectory(tests)
 endif()
-fugue_finish_tests()
+if(FUGUE_BUILD_TESTS)
+  fugue_finish_tests()
+endif()
 if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/cmake/devtree.cmake)
   include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/devtree.cmake)
 endif()
