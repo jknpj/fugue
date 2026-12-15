@@ -707,6 +707,9 @@ void SkinWindow::applyProps(const skin::Control& c, QWidget* w, const skin::Skin
         // participate in hit testing or take focus from the MAP beneath them.
         w->setAttribute(Qt::WA_TransparentForMouseEvents, c.disabled);
         w->setFocusPolicy(c.disabled ? Qt::NoFocus : Qt::StrongFocus);
+#if FUGUE_HTML_WEBVIEW
+        if (auto* browser = qobject_cast<BrowserPane*>(w)) browser->setInputEnabled(!c.disabled);
+#endif
     }
     w->setEnabled(!c.disabled || c.type == "BROWSER");
     if (auto* b = qobject_cast<QPushButton*>(w)) {

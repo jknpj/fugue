@@ -13,9 +13,19 @@ set(CMAKE_AUTORCC ON)   # fugue.qrc: Fugue's icon (shell/fugueicon.h)
 file(GLOB shell_srcs CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/*.cpp)
 if(FUGUE_HTML_BACKEND STREQUAL "webengine")
   list(FILTER shell_srcs EXCLUDE REGEX "/(browserpane|browsehost)_none\\.cpp$")
+  list(FILTER shell_srcs EXCLUDE REGEX "/browserpane_android\\.cpp$")
   set(_shell_html_libs Qt6::WebEngineWidgets Qt6::WebChannel)
+elseif(FUGUE_HTML_BACKEND STREQUAL "androidwebview")
+  # BrowserPane is the native Android WebView wrapper (browserpane_android.cpp); BrowseHost stays the shared
+  # backend-neutral shell/browsehost.cpp with its profile pieces compiled out.
+  list(FILTER shell_srcs EXCLUDE REGEX "/(browserpane|browserpane_none|browsehost_none)\\.cpp$")
+  list(APPEND shell_srcs
+    ${CMAKE_CURRENT_SOURCE_DIR}/browserpane.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/browsehost.h)
+  set(_shell_html_libs "")
 else()
   list(FILTER shell_srcs EXCLUDE REGEX "/(browserpane|browsehost)\\.cpp$")
+  list(FILTER shell_srcs EXCLUDE REGEX "/browserpane_android\\.cpp$")
   list(APPEND shell_srcs
     ${CMAKE_CURRENT_SOURCE_DIR}/browserpane_none.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/browsehost_none.cpp

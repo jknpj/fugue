@@ -12,8 +12,10 @@
 #include <QJsonDocument>
 #include <QRegularExpression>
 #include <QVBoxLayout>
+#if FUGUE_HTML_WEBENGINE
 #include <QWebEngineProfile>
 #include <QWebEngineSettings>
+#endif
 #include <QWidget>
 #include <cstdio>
 
@@ -51,9 +53,17 @@ namespace {
 QString gStorageDir;
 }
 
-void BrowseHost::setStorageDir(const QString& dir) { gStorageDir = dir; }
+void BrowseHost::setStorageDir(const QString& dir) {
+#if FUGUE_HTML_WEBENGINE
+    gStorageDir = dir;
+#else
+    Q_UNUSED(dir);
+    std::fprintf(stderr, "[browser-android] web storage is WebView app-private; --state-dir/web selection ignored\n");
+#endif
+}
 
 BrowseHost::BrowseHost(QWidget* anchor, QObject* parent) : QObject(parent), anchor_(anchor) {
+#if FUGUE_HTML_WEBENGINE
     if (!gStorageDir.isEmpty() && QDir().mkpath(gStorageDir)) {
         // One client at a time per storage directory: Chromium's stores do not take two processes.
         auto* lock = new QLockFile(gStorageDir + "/.lock");
@@ -75,6 +85,10 @@ BrowseHost::BrowseHost(QWidget* anchor, QObject* parent) : QObject(parent), anch
     // Stock DreamSeeker's embedded browser has no autoplay gate. vg's jukebox calls play() without a user gesture,
     // which Chromium refuses silently, so every page may start media without one.
     profile_->settings()->setAttribute(QWebEngineSettings::PlaybackRequiresUserGesture, false);
+#else
+    Q_UNUSED(gStorageDir);
+    std::fprintf(stderr, "[browser-android] BrowseHost: native Android WebView backend\n");
+#endif
     origin_ = new LocalOrigin(store_, this);
     if (QCoreApplication* app = QCoreApplication::instance())
         connect(app, &QCoreApplication::aboutToQuit, this, [this] { quitting_ = true; });
@@ -128,8 +142,13 @@ void BrowseHost::wire(BrowserPane* p) {
     p->attachOrigin(origin_, id);
     panes_[id] = p;
     // Ctrl+F opens the find bar only when the world sets browser-options `find` (bit 2), as in DreamSeeker 516.
+#if FUGUE_HTML_WEBENGINE
     QPointer<BrowseHost> self(this);
     p->findAllowed = [self] { return self && self->live_ && (self->live_->browserOptions() & 2u); };
+#else
+    // Android native WebView find bar is deferred (a Qt overlay would sit behind the native view).
+    p->findAllowed = [] { return false; };
+#endif
     connect(p, &BrowserPane::byondLink, this, [this, p](const QUrl& u) {
         // The JS from handleCall (a winget answer) goes back to the asking page: a navigation has no response body.
         QString js = handleCall(p, model::parseByondUrl(u.toString(QUrl::FullyEncoded).toStdString()));
@@ -310,6 +329,7 @@ void BrowseHost::open(const QString& name0, const QString& params, const QString
     if (!p.resizable()) w->setFixedSize(W, H);  // can_resize=0 pins min and max
     if (p.posSet) w->move(p.x, p.y);
     // The page title and a world winset of `title` both set the title bar; the last writer wins.
+#if FUGUE_HTML_WEBENGINE
     connect(s.pane->page(), &QWebEnginePage::titleChanged, w, [this, w, name, pg = s.pane->page()](const QString& t) {
         auto slot = slots_.constFind(name);
         if (slot == slots_.constEnd() || slot->popup != w) return;
@@ -317,6 +337,15 @@ void BrowseHost::open(const QString& name0, const QString& params, const QString
         setPopupTitle(w, title);
         if (live_) live_->setPopupTitle(name.toStdString(), title.toStdString());
     });
+#else
+    connect(s.pane->page(), &BrowserPage::titleChanged, w, [this, w, name, pg = s.pane->page()](const QString& t) {
+        auto slot = slots_.constFind(name);
+        if (slot == slots_.constEnd() || slot->popup != w) return;
+        const QString title = popupTitle(t, pg->url());
+        setPopupTitle(w, title);
+        if (live_) live_->setPopupTitle(name.toStdString(), title.toStdString());
+    });
+#endif
     // winget(popup, "pos") reports the popup's real place, not the requested one.
     connect(w, &PopupWidget::placed, this, [this, name](int x, int y) {
         if (live_) live_->setWindowPos(name.toStdString(), x, y);

@@ -3,6 +3,7 @@
 #include <QMimeDatabase>
 #include <QRandomGenerator>
 #include <QRegularExpression>
+#include <QStringList>
 #include <QTcpSocket>
 #include <QTimer>
 #include <QUrl>
@@ -11,6 +12,51 @@
 #include <cstdio>
 
 namespace fugue::shell {
+namespace {
+// Insert an HTML snippet before any page script: after <head...> when present, else after the doctype, else at the
+// front. The snippet is a complete <script>...</script> whose body already escapes any closing script tag.
+QByteArray insertPageSnippet(const QByteArray& html, const QString& snippet) {
+    if (snippet.isEmpty()) return html;
+    QString text = QString::fromUtf8(html);
+    const QRegularExpression head(QStringLiteral("<head\\b[^>]*>"), QRegularExpression::CaseInsensitiveOption);
+    const auto hm = head.match(text);
+    if (hm.hasMatch()) {
+        text.insert(hm.capturedEnd(), snippet);
+    } else {
+        const QRegularExpression doctype(QStringLiteral("<!doctype\\b[^>]*>"), QRegularExpression::CaseInsensitiveOption);
+        const auto dm = doctype.match(text);
+        if (dm.hasMatch())
+            text.insert(dm.capturedEnd(), snippet);
+        else
+            text.prepend(snippet);
+    }
+    return text.toUtf8();
+}
+
+// Split a raw query into the internal WebView parameters (pane/document) and the remaining pairs. Returns true when
+// either internal parameter was present.
+bool takeInternalQuery(const QString& raw, int* pane, quint64* document, QStringList* remaining) {
+    bool found = false;
+    if (pane) *pane = 0;
+    if (document) *document = 0;
+    for (const QString& part : raw.split('&', Qt::SkipEmptyParts)) {
+        const int eq = part.indexOf('=');
+        const QString key = QUrl::fromPercentEncoding(part.left(eq < 0 ? part.size() : eq).toUtf8());
+        if (key == QStringLiteral("__fuguePane") || key == QStringLiteral("__fugueDocument")) {
+            found = true;
+            const QString val = eq < 0 ? QString() : QUrl::fromPercentEncoding(part.mid(eq + 1).toUtf8());
+            if (key == QStringLiteral("__fuguePane")) {
+                if (pane) *pane = val.toInt();
+            } else if (document) {
+                *document = val.toULongLong();
+            }
+        } else if (remaining) {
+            remaining->append(part);
+        }
+    }
+    return found;
+}
+}  // namespace
 
 struct LocalOrigin::Conn {
     QPointer<QTcpSocket> sock;
@@ -163,14 +209,34 @@ void LocalOrigin::process(const ConnP& c) {
         return;
     }
     if (pages_.contains(file)) {
-        if (u.hasQuery()) {  // a `location='?...'` navigation reached the server: a Topic; 204 keeps the document
+        const QString rawQuery = u.query(QUrl::FullyEncoded);
+        const bool internal = rawQuery.contains(QStringLiteral("__fuguePane")) ||
+                              rawQuery.contains(QStringLiteral("__fugueDocument"));
+        if (u.hasQuery() && !internal) {  // a `location='?...'` navigation reached the server: a Topic; 204 keeps the document
             st_.topics++;
             emit topic("?" + QString::fromLatin1(QUrl(target).query(QUrl::FullyEncoded).toLatin1()));
             respond(c, 204, "text/plain", "");
             return;
         }
+        QByteArray page = pages_.value(file);
+        if (internal) {
+            int pane = 0;
+            quint64 document = 0;
+            QStringList remaining;
+            takeInternalQuery(rawQuery, &pane, &document, &remaining);
+            if (!remaining.isEmpty()) {  // a real navigation query beside the internal parameters is a Topic
+                st_.topics++;
+                emit topic("?" + remaining.join('&'));
+                respond(c, 204, "text/plain", "");
+                return;
+            }
+            if (injector_ && pane > 0 && document > 0) {
+                const QString snippet = injector_(pane, document);
+                if (!snippet.isEmpty()) page = insertPageSnippet(page, snippet);
+            }
+        }
         st_.pages++;
-        respond(c, 200, "text/html; charset=utf-8", pages_.value(file), head);
+        respond(c, 200, "text/html; charset=utf-8", page, head);
         return;
     }
     c->waitTimer.start();

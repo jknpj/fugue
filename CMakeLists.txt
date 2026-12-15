@@ -24,23 +24,29 @@ if(WIN32)
 endif()
 add_compile_definitions(FUGUE_VERSION="${PROJECT_VERSION}")   # fugue_version.h
 
-# HTML pane backend: desktop uses Qt WebEngine; Android has no WebEngine module and uses inert placeholder panes
-# with native headless browser handshakes (shell/browsehost_none.cpp, model/headlessacks.h).
+# HTML pane backend: desktop uses Qt WebEngine; Android uses its native android.webkit.WebView through a small Java
+# helper (androidwebview, the Android default) or the inert placeholder panes with native headless browser handshakes
+# (none, kept as an explicit fallback; shell/browsehost_none.cpp, model/headlessacks.h).
 if(ANDROID)
-  set(FUGUE_HTML_BACKEND "none" CACHE STRING "HTML pane backend: webengine or none" FORCE)
+  set(FUGUE_HTML_BACKEND "androidwebview" CACHE STRING "HTML pane backend: webengine, androidwebview or none")
   if(NOT DEFINED QT_ANDROID_DEPLOYMENT_TYPE)
     set(QT_ANDROID_DEPLOYMENT_TYPE "Debug" CACHE STRING "Android package deployment type: Debug (debug-signed APK) or Release")
   endif()
 else()
-  set(FUGUE_HTML_BACKEND "webengine" CACHE STRING "HTML pane backend: webengine or none")
+  set(FUGUE_HTML_BACKEND "webengine" CACHE STRING "HTML pane backend: webengine, androidwebview or none")
 endif()
-set_property(CACHE FUGUE_HTML_BACKEND PROPERTY STRINGS webengine none)
+set_property(CACHE FUGUE_HTML_BACKEND PROPERTY STRINGS webengine androidwebview none)
 if(FUGUE_HTML_BACKEND STREQUAL "webengine")
-  add_compile_definitions(FUGUE_HTML_WEBENGINE=1)
+  add_compile_definitions(FUGUE_HTML_WEBENGINE=1 FUGUE_HTML_WEBVIEW=0)
+elseif(FUGUE_HTML_BACKEND STREQUAL "androidwebview")
+  if(NOT ANDROID)
+    message(FATAL_ERROR "FUGUE_HTML_BACKEND=androidwebview is only available for Android builds")
+  endif()
+  add_compile_definitions(FUGUE_HTML_WEBENGINE=0 FUGUE_HTML_WEBVIEW=1)
 elseif(FUGUE_HTML_BACKEND STREQUAL "none")
-  add_compile_definitions(FUGUE_HTML_WEBENGINE=0)
+  add_compile_definitions(FUGUE_HTML_WEBENGINE=0 FUGUE_HTML_WEBVIEW=0)
 else()
-  message(FATAL_ERROR "FUGUE_HTML_BACKEND must be webengine or none, got '${FUGUE_HTML_BACKEND}'")
+  message(FATAL_ERROR "FUGUE_HTML_BACKEND must be webengine, androidwebview or none, got '${FUGUE_HTML_BACKEND}'")
 endif()
 
 # The metainfo must list the version being built. Android is not packaged as a Flatpak.
@@ -118,7 +124,7 @@ endforeach()
 
 # shell/ + app/ are REQUIRED unless you opt out: -DFUGUE_HEADLESS_ONLY=ON (or -DFUGUE_BUILD_SHELL=OFF) builds just the
 # headless modules, tools and tests. The default WebEngine backend needs Qt Widgets + WebEngineWidgets + WebChannel;
-# FUGUE_HTML_BACKEND=none needs only Qt Widgets + Network for the placeholder panes.
+# androidwebview and none need only Qt Widgets + Network (JNI is part of Core on Android).
 option(FUGUE_BUILD_SHELL "build shell/ and the fugue-qt window binary (needs Qt Widgets + WebEngineWidgets + WebChannel on webengine)" ON)
 if(FUGUE_BUILD_SHELL)
   if(FUGUE_HTML_BACKEND STREQUAL "webengine")
@@ -138,7 +144,7 @@ if(FUGUE_BUILD_SHELL)
       add_subdirectory(app)
     else()
       message(FATAL_ERROR "fugue-qt: Qt6 Widgets and Network are required to build the application with "
-                          "FUGUE_HTML_BACKEND=none, but were not all found. "
+                          "FUGUE_HTML_BACKEND=${FUGUE_HTML_BACKEND}, but were not all found. "
                           "To build only the headless modules, tools and tests, configure with -DFUGUE_HEADLESS_ONLY=ON.")
     endif()
   endif()

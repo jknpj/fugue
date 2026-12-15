@@ -170,6 +170,41 @@ private slots:
         QCOMPARE(get(QString("http://127.0.0.1:%1/deadbeef/app.js").arg(host->origin()->port())).status, 404);
         QCOMPARE(get(b + "app.js", "evil.example:80").status, 403);
     }
+    // The Android native WebView has no DocumentCreation user script: LocalOrigin injects the bridge HTML before the
+    // page's own scripts for the initial internal pane/document query, and strips those parameters before deciding
+    // whether the request is a Topic.
+    void localOriginInjectsBridgeBeforePageScripts() {
+        auto st = std::make_shared<BrowseRscStore>();
+        int calls = 0, gotPane = 0;
+        quint64 gotDocument = 0;
+        LocalOrigin origin(st);
+        QVERIFY(origin.listening());
+        origin.setInjector([&](int pane, quint64 document) {
+            ++calls;
+            gotPane = pane;
+            gotDocument = document;
+            return QStringLiteral("<script>window.__injected = true;</script>");
+        });
+        origin.setPage("probe.html",
+                       "<!DOCTYPE html><html><head><script>window.early = typeof window.__injected;</script>"
+                       "</head><body>x</body></html>");
+        QSignalSpy topicSpy(&origin, &LocalOrigin::topic);
+        const Http h = get(origin.urlFor("probe.html") + "?__fuguePane=7&__fugueDocument=42");
+        QCOMPARE(h.status, 200);
+        QCOMPARE(calls, 1);
+        QCOMPARE(gotPane, 7);
+        QCOMPARE(gotDocument, quint64(42));
+        const int injected = h.body.indexOf("window.__injected = true;");
+        const int pageScript = h.body.indexOf("window.early");
+        QVERIFY(injected >= 0 && pageScript > injected);
+        QVERIFY(h.body.startsWith("<!DOCTYPE html>"));
+        QCOMPARE(topicSpy.count(), 0);
+        // A real navigation query beside the internal parameters is a Topic, not a page response.
+        const Http q = get(origin.urlFor("probe.html") + "?__fuguePane=7&__fugueDocument=42&_src_=chat&x=1");
+        QCOMPARE(q.status, 204);
+        QVERIFY(QTest::qWaitFor([&] { return topicSpy.count() == 1; }, 3000));
+        QCOMPARE(topicSpy.at(0).at(0).toString(), QString("?_src_=chat&x=1"));
+    }
     void secondChanceForAFreshResource() {
         auto st = host->store();
         // announced (0x00fe) but the bytes are ~100 ms away: held open, then served
