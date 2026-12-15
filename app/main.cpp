@@ -559,6 +559,13 @@ int clientMain(int argc, char** argv) {  // called by app/launcher.cpp's main() 
     QObject::connect(&worker, &SessionWorker::loggedIn, &win, [&](const QString& err) {
         std::fprintf(stderr, "[app] %s\n",
                      err.isEmpty() ? "logged in" : ("LOGIN FAILED: " + err.toStdString()).c_str());
+#ifdef Q_OS_ANDROID
+        if (!err.isEmpty()) {
+            win.appendChat(QStringList{"<font color=\"red\">Connection failed: " + err.toHtmlEscaped() + "</font>"});
+            QMessageBox::warning(&win, QStringLiteral("Connection failed"),
+                                 QStringLiteral("Could not connect or log in:\n\n%1").arg(err));
+        }
+#endif
         if (!err.isEmpty()) QTimer::singleShot(0, &app, [&] { app.exit(3); });
     });
     QObject::connect(&worker, &SessionWorker::skinLoaded, &win, [&] {
