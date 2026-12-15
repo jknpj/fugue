@@ -46,7 +46,7 @@ if(APPLE)
   set_source_files_properties("${_icon}" PROPERTIES MACOSX_PACKAGE_LOCATION Resources)
 endif()
 install(TARGETS fugue-qt BUNDLE DESTINATION . RUNTIME DESTINATION bin)
-if(UNIX AND NOT APPLE)
+if(UNIX AND NOT APPLE AND NOT ANDROID)
   # Menu entry, icons and metadata for the AppImage (the Flatpak manifest installs the same files itself).
   set(_fugue_id io.github.toomykins.Fugue)
   set(_fugue_pkg "${PROJECT_SOURCE_DIR}/packaging/flatpak")

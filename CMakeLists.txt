@@ -24,12 +24,14 @@ if(WIN32)
 endif()
 add_compile_definitions(FUGUE_VERSION="${PROJECT_VERSION}")   # fugue_version.h
 
-# The metainfo must list the version being built.
-file(GLOB _metainfo ${CMAKE_CURRENT_SOURCE_DIR}/packaging/flatpak/*.metainfo.xml)
-if(_metainfo)
-  file(READ ${_metainfo} _metainfo_text)
-  if(NOT _metainfo_text MATCHES "<release version=\"${PROJECT_VERSION}\"")
-    message(FATAL_ERROR "packaging/flatpak metainfo has no <release> for ${PROJECT_VERSION}")
+# The metainfo must list the version being built. Android is not packaged as a Flatpak.
+if(NOT ANDROID)
+  file(GLOB _metainfo ${CMAKE_CURRENT_SOURCE_DIR}/packaging/flatpak/*.metainfo.xml)
+  if(_metainfo)
+    file(READ ${_metainfo} _metainfo_text)
+    if(NOT _metainfo_text MATCHES "<release version=\"${PROJECT_VERSION}\"")
+      message(FATAL_ERROR "packaging/flatpak metainfo has no <release> for ${PROJECT_VERSION}")
+    endif()
   endif()
 endif()
 
@@ -39,9 +41,10 @@ option(FUGUE_RELEASE "build the shippable fugue-qt (pager default, no dev hooks)
 
 # Headless-only build: just the Qt-free/Core modules, tools and tests (no window, no pager UI). This is an explicit opt-out;
 # without it a missing Qt Widgets/WebEngine/WebChannel is a configure ERROR, so nobody ends up with a build that silently
-# contains no application.
+# contains no application. Android has no Qt WebEngineWidgets/WebChannel, so it always builds the headless core here; the
+# Android application target is added separately.
 option(FUGUE_HEADLESS_ONLY "build only the headless modules, tools and tests (no window binary, no pager UI)" OFF)
-if(FUGUE_HEADLESS_ONLY)
+if(FUGUE_HEADLESS_ONLY OR ANDROID)
   set(FUGUE_BUILD_SHELL OFF CACHE BOOL "build shell/ and the fugue-qt window binary" FORCE)
 endif()
 
