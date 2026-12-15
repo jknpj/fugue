@@ -3,6 +3,7 @@
 #include "shell/mapmenu.h"
 #include "shell/mapwidget.h"
 #ifdef Q_OS_ANDROID
+#include "app/androiddiag.h"
 #include "shell/androidcontrols.h"
 #endif
 #include <algorithm>
@@ -305,9 +306,6 @@ void SkinWindow::clearWidgets() {
     infos_.clear();
     browsers_.clear();
     map_ = nullptr;
-#ifdef Q_OS_ANDROID
-    movementPad_ = nullptr;  // child of the map just deleted
-#endif
     for (auto& [k, f] : floats_) delete f;
     floats_.clear();
     floatPos_.clear();
@@ -319,6 +317,13 @@ void SkinWindow::setHoverName(const QString& name) {
     if (status_) status_->setText(name);
 }
 int SkinWindow::statusBarHeight() const { return status_ && !status_->isHidden() ? kStatusBarH : 0; }
+#ifdef Q_OS_ANDROID
+int SkinWindow::controlStripHeight() const {
+    return movementStrip_ ? androidLogicalPx(kAndroidStripDp) : 0;
+}
+#else
+int SkinWindow::controlStripHeight() const { return 0; }
+#endif
 
 skin::Rect SkinWindow::clientRect() const { return {0, 0, width(), std::max(0, height() - chromeHeight())}; }
 
@@ -349,7 +354,7 @@ void SkinWindow::syncStatusBar(const skin::SkinSnapshot& s) {
         status_->setFont(skinMenuFont());
         status_->setText(hoverName_);
     }
-    status_->setGeometry(0, height() - kStatusBarH, width(), kStatusBarH);
+    status_->setGeometry(0, std::max(0, height() - controlStripHeight() - kStatusBarH), width(), kStatusBarH);
     status_->show();
     live_->setStatusStrip(kStatusBarH);  // a zero `size` fills over it (liveskin.cpp applyGeometryLocked)
 }
@@ -448,22 +453,38 @@ void SkinWindow::toggleClientMenu() {
 #ifdef Q_OS_ANDROID
 void SkinWindow::setFocusFilter(FocusFilter* filter) {
     focusFilter_ = filter;
-    updateMovementPad();
+    if (!movementStrip_) {
+        // Persistent child of the window (not of the map or any skin control): skin rebuilds and map swaps never delete it.
+        movementStrip_ = new MovementStrip(this, focusFilter_);
+        fugue::app::androidDiagCheckpoint(QStringLiteral("[android] movement strip created (persistent child of SkinWindow)"));
+    } else {
+        movementStrip_->setFilter(focusFilter_);
+    }
+    layoutMovementStrip();
+    if (live_->loaded()) {
+        live_->setClient(width(), std::max(0, height() - chromeHeight()));
+        syncFromLive();
+    }
 }
 
-void SkinWindow::updateMovementPad() {
-    if (!focusFilter_ || !map_) return;
-    if (movementPad_ && movementPad_->parentWidget() == map_) {
-        movementPad_->setFilter(focusFilter_);
-        return;
+void SkinWindow::layoutMovementStrip() {
+    if (!movementStrip_) return;
+    const int h = androidLogicalPx(kAndroidStripDp);
+    if (movementStrip_->height() != h) movementStrip_->setFixedHeight(h);
+    const int y = std::max(0, height() - h);
+    if (movementStrip_->geometry() != QRect(0, y, width(), h)) movementStrip_->setGeometry(0, y, width(), h);
+    movementStrip_->show();
+    movementStrip_->raise();
+    static QString lastLogged;
+    const QString now = QStringLiteral("[android] movement strip placed x=0 y=%1 w=%2 h=%3 clientH=%4")
+                            .arg(y)
+                            .arg(width())
+                            .arg(h)
+                            .arg(std::max(0, height() - chromeHeight()));
+    if (now != lastLogged) {
+        lastLogged = now;
+        fugue::app::androidDiagCheckpoint(now);
     }
-    delete movementPad_;
-    movementPad_ = new MovementPad(map_, focusFilter_);
-    connect(map_, &QObject::destroyed, this, [this, pad = movementPad_] {
-        if (movementPad_ == pad) movementPad_ = nullptr;
-    });
-    movementPad_->show();
-    movementPad_->raise();
 }
 #endif
 
@@ -517,9 +538,6 @@ QWidget* SkinWindow::makeWidget(const skin::Control& c) {
         w->setProperty("fugueZone", "map");
         w->setFocusPolicy(Qt::StrongFocus);
         if (!map_ && c.window + "." + c.name == live_->defaultMapId()) map_ = w;
-#ifdef Q_OS_ANDROID
-        if (defaultMap) updateMovementPad();
-#endif
     } else if (c.type == "INFO") {
         auto* sp = new StatPanelWidget(this);
         sp->setControlId(QString::fromStdString(c.window + "." + c.name));
@@ -885,6 +903,9 @@ void SkinWindow::apply(const skin::SkinSnapshot& s) {
     }
     syncFloats(s);
     update();
+#ifdef Q_OS_ANDROID
+    layoutMovementStrip();  // newly created skin widgets stack above older siblings: keep the strip on top, outside the client
+#endif
     publishMapSizes();
     // A control that left the layout is hidden, not destroyed, so its content survives.
     for (auto& [key, w] : widgets_)
@@ -1088,6 +1109,7 @@ void SkinWindow::syncFromLive() {
     // restored (516.1689); its real client area stays the layout's.
     if (s.windowSizeSeq != lastWindowSizeSeq_) {
         lastWindowSizeSeq_ = s.windowSizeSeq;
+#ifndef Q_OS_ANDROID
         if (isWindow() && s.windowWidth > 0 && s.windowHeight > 0) {
             requestedClient_ = QSize(s.windowWidth, s.windowHeight);
             if (isMaximized() || isFullScreen()) {
@@ -1099,21 +1121,26 @@ void SkinWindow::syncFromLive() {
                 resize(s.windowWidth, s.windowHeight + chromeHeight());
             }
         }
+#endif
     }
     // A winset of its pos moves the frame's top-left there (516.1689); a maximized window gets it when restored.
     if (s.windowPosSeq != lastWindowPosSeq_) {
         lastWindowPosSeq_ = s.windowPosSeq;
+#ifndef Q_OS_ANDROID
         if (isWindow()) {
             if (isMaximized() || isFullScreen())
                 restorePos_ = QPoint(s.windowPosX, s.windowPosY);
             else
                 move(s.windowPosX, s.windowPosY);
         }
+#endif
     }
     if (s.maximizeSeq != lastMaximizeSeq_) {
         lastMaximizeSeq_ = s.maximizeSeq;
+#ifndef Q_OS_ANDROID
         if (isWindow())
             setWindowState(s.maximize ? windowState() | Qt::WindowMaximized : windowState() & ~Qt::WindowMaximized);
+#endif
     }
     if (s.generation != lastGen_ || s.fileId != snap_.fileId) {
         apply(s);
@@ -1258,6 +1285,9 @@ void SkinWindow::showEvent(QShowEvent* e) {
     QWidget::showEvent(e);
     if (isWindow() && !isMaximized() && !isFullScreen())
         live_->setWindowPos("", frameGeometry().x(), frameGeometry().y());
+#ifdef Q_OS_ANDROID
+    layoutMovementStrip();
+#endif
     publishFrame();
     publishWindowState();
 }
@@ -1298,8 +1328,11 @@ void SkinWindow::publishWindowState() {
 void SkinWindow::changeEvent(QEvent* e) {
     QWidget::changeEvent(e);
     if (e->type() != QEvent::WindowStateChange || !isWindow()) return;
+#ifndef Q_OS_ANDROID
     const bool wasZoomed = zoomed_;
+#endif
     publishWindowState();
+#ifndef Q_OS_ANDROID
     if (wasZoomed && !zoomed_ && (restoreClient_.isValid() || restorePos_)) {
         const QSize size = std::exchange(restoreClient_, QSize());
         const std::optional<QPoint> pos = std::exchange(restorePos_, std::nullopt);
@@ -1313,6 +1346,7 @@ void SkinWindow::changeEvent(QEvent* e) {
             },
             Qt::QueuedConnection);
     }
+#endif
 }
 
 void SkinWindow::resizeEvent(QResizeEvent* e) {
@@ -1322,7 +1356,11 @@ void SkinWindow::resizeEvent(QResizeEvent* e) {
     if (isWindow() && !isMaximized() && !isFullScreen() && !isMinimized())
         normalClient_ = QSize(width(), std::max(0, height() - chromeHeight()));
     if (bar_ && !bar_->isHidden()) bar_->setGeometry(0, 0, width(), bar_->sizeHint().height());
-    if (status_ && !status_->isHidden()) status_->setGeometry(0, height() - kStatusBarH, width(), kStatusBarH);
+    if (status_ && !status_->isHidden())
+        status_->setGeometry(0, std::max(0, height() - controlStripHeight() - kStatusBarH), width(), kStatusBarH);
+#ifdef Q_OS_ANDROID
+    layoutMovementStrip();
+#endif
     if (!live_->loaded()) return;
     live_->setClient(width(), std::max(0, height() - chromeHeight()));
     syncFromLive();

@@ -54,6 +54,7 @@
 #include <QMessageBox>
 #include <QStandardPaths>
 #include "app/androiddiag.h"
+#include "app/androidscale.h"
 #include "app/androidstart.h"
 #endif
 #if defined(__linux__) && !defined(__ANDROID__)
@@ -108,6 +109,9 @@ int clientMain(int argc, char** argv) {  // called by app/launcher.cpp's main() 
         preQtPtrs.push_back(argv[i]);
     }
     QApplication app(argc, argv);
+#ifdef Q_OS_ANDROID
+    fugue::app::androidLogFitScale();
+#endif
     // Vulkan on Wayland presents without vsync: KWin releases a vsync (FIFO) present only every 50 ms while the screen is
     // captured or streamed, holding the window near 15 frames a second. Wayland compositors do not tear unless asked
     // to, and the map paces itself (it redraws only when a newer frame is published). Before any window exists.
@@ -430,7 +434,9 @@ int clientMain(int argc, char** argv) {  // called by app/launcher.cpp's main() 
     };
     loadSkin(fugue::app::kDefaultSkin, "built-in default (byond.dmf)");
     win.markBuiltinSkin();
+#ifndef Q_OS_ANDROID
     win.resize(win.designSize());
+#endif
     bool skinSized = false;
     if (cp.isSet(oSize)) fugue::shell::applyUserSize(win, cp.value(oSize), skinSized);
 
@@ -896,8 +902,12 @@ int clientMain(int argc, char** argv) {  // called by app/launcher.cpp's main() 
 
 #ifdef Q_OS_ANDROID
     fugue::app::androidDiagCheckpoint(QStringLiteral("[android] SkinWindow: showing"));
-#endif
+    // Android platform maximize sizes the top-level widget to the available screen geometry (fit-to-screen scale already
+    // accounted for the skin baseline and the reserved bottom control strip in QT_SCALE_FACTOR).
+    win.showMaximized();
+#else
     win.show();
+#endif
 #ifdef Q_OS_ANDROID
     fugue::app::androidDiagCheckpoint(QStringLiteral("[android] SkinWindow: shown; starting SessionWorker"));
     fugue::app::androidDiagSnapshotModules("after SkinWindow shown");
@@ -993,6 +1003,9 @@ int main(int argc, char** argv) {
     if (stateDir.isEmpty()) stateDir = QDir::homePath() + "/.fugue";
     QDir().mkpath(stateDir);
     fugue::app::androidDiagSetup(stateDir);  // redirects stderr to <stateDir>/fugue.log, installs handlers
+    // Fit the 640x480 desktop skin baseline + reserved bottom control strip to this screen before QApplication reads
+    // QT_SCALE_FACTOR. Logs display metrics/factor to fugue.log.
+    fugue::app::androidApplyFitScale();
     // Keep all HOME-relative account/identity/sid state in app-private storage too.
     qputenv("HOME", stateDir.toUtf8());
     std::fprintf(stderr, "[app] android state dir: %s\n", stateDir.toUtf8().constData());
