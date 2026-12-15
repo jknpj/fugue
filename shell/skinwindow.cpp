@@ -923,10 +923,16 @@ void SkinWindow::rebuildMenu(const skin::Menu& m) {
     menuActs_.clear();
     menuChk_.clear();
     if (bar_) {
-        // clear() removes actions, but does not destroy the QMenus created by addMenu().
+        // clear() removes actions but does not destroy the QMenus created by addMenu(). Remove the actions first,
+        // while the QMenus and their QPlatformMenus are still alive: with a native platform menu bar (Android's
+        // QAndroidPlatformMenuBar, macOS) deleting a QMenu first leaves its QPlatformMenu in the native list, and the
+        // next ActionChanged event (menu->setEnabled below) calls tag() on that freed object.
         const auto actions = bar_->actions();
-        for (QAction* action : actions) delete action->menu();
+        QList<QMenu*> menus;
+        for (QAction* action : actions)
+            if (QMenu* menu = action->menu()) menus.append(menu);
         bar_->clear();
+        for (QMenu* menu : menus) delete menu;
     }
     if (m.empty()) {
         if (bar_) bar_->hide();
