@@ -12,6 +12,12 @@ void androidDiagSetup(const QString& stateDir);
 // Appends a flushed checkpoint line with elapsed time and thread id. Never pass secrets or passwords.
 void androidDiagCheckpoint(const QString& text);
 
+// Refreshes the loaded-module snapshot from normal context (safe to call on the GUI thread; double-buffered).
+void androidDiagSnapshotModules(const char* reason = nullptr);
+
+// Appends a labeled /proc/self/maps dump to fugue.log (normal context only).
+void androidDiagDumpMaps(const char* label);
+
 // Appends the normal-exit marker at the end of the Android main path.
 void androidDiagFinish(int rc);
 

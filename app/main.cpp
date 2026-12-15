@@ -622,6 +622,8 @@ int clientMain(int argc, char** argv) {  // called by app/launcher.cpp's main() 
                      err.isEmpty() ? "logged in" : ("LOGIN FAILED: " + err.toStdString()).c_str());
 #ifdef Q_OS_ANDROID
         fugue::app::androidDiagCheckpoint(QStringLiteral("[android] loggedIn signal err=%1").arg(err));
+        fugue::app::androidDiagSnapshotModules("after loggedIn");
+        fugue::app::androidDiagDumpMaps("logged in");
         if (!err.isEmpty()) {
             win.appendChat(QStringList{"<font color=\"red\">Connection failed: " + err.toHtmlEscaped() + "</font>"});
             QMessageBox::warning(&win, QStringLiteral("Connection failed"),
@@ -671,6 +673,8 @@ int clientMain(int argc, char** argv) {  // called by app/launcher.cpp's main() 
         fugue::app::androidDiagCheckpoint(
             QStringLiteral("[android] GUI mapFrameAvailable enter count=%1").arg(androidMapFrameSignalCount));
         win.mapFrameAvailable();
+        if (androidMapFrameSignalCount == 1)
+            fugue::app::androidDiagSnapshotModules("after first mapFrameAvailable");
         fugue::app::androidDiagCheckpoint(
             QStringLiteral("[android] GUI mapFrameAvailable exit count=%1").arg(androidMapFrameSignalCount));
     });
@@ -893,6 +897,7 @@ int clientMain(int argc, char** argv) {  // called by app/launcher.cpp's main() 
     win.show();
 #ifdef Q_OS_ANDROID
     fugue::app::androidDiagCheckpoint(QStringLiteral("[android] SkinWindow: shown; starting SessionWorker"));
+    fugue::app::androidDiagSnapshotModules("after SkinWindow shown");
 #endif
     worker.start();
 #ifdef Q_OS_ANDROID

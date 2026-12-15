@@ -33,8 +33,9 @@ std::chrono::steady_clock::time_point g_started{};
 bool g_startedValid = false;
 bool g_previousRunCrashed = false;
 
-// Loaded-module snapshot for the async-signal-safe crash handler: fixed storage, written once at startup.
-constexpr int kMaxModules = 96;
+// Loaded-module snapshot for the async-signal-safe crash handler: fixed storage, double-buffered so a normal-context
+// refresh can pick up later dlopen'd libraries while the handler reads the previously active table.
+constexpr int kMaxModules = 1024;
 constexpr int kMaxModuleName = 128;
 constexpr int kMaxCrashFrames = 32;
 struct ModuleEntry {
@@ -43,8 +44,12 @@ struct ModuleEntry {
     uintptr_t end = 0;
     char name[kMaxModuleName] = {};
 };
-ModuleEntry g_modules[kMaxModules];
-int g_moduleCount = 0;
+struct ModuleTable {
+    ModuleEntry entries[kMaxModules];
+    int count = 0;
+};
+ModuleTable g_moduleTables[2];
+volatile sig_atomic_t g_activeTable = 0;
 
 struct UnwindState {
     uintptr_t pcs[kMaxCrashFrames];
@@ -94,8 +99,9 @@ void appendHex(char* buf, size_t& n, size_t cap, uintptr_t value) {
 }
 
 const ModuleEntry* moduleForPc(uintptr_t pc) {
-    for (int i = 0; i < g_moduleCount; ++i) {
-        const ModuleEntry& m = g_modules[i];
+    const ModuleTable& table = g_moduleTables[int(g_activeTable)];
+    for (int i = 0; i < table.count; ++i) {
+        const ModuleEntry& m = table.entries[i];
         if (pc >= m.start && pc < m.end) return &m;
     }
     return nullptr;
@@ -149,8 +155,19 @@ void crashSignalHandler(int sig) {
     ::raise(sig);
 }
 
-int moduleSnapshotCallback(struct dl_phdr_info* info, size_t, void*) {
-    if (!info || g_moduleCount >= kMaxModules) return 0;
+struct SnapshotContext {
+    ModuleTable* table = nullptr;
+    int count = 0;
+    bool truncated = false;
+};
+
+int moduleSnapshotCallback(struct dl_phdr_info* info, size_t, void* data) {
+    auto* ctx = static_cast<SnapshotContext*>(data);
+    if (!info || !ctx || !ctx->table) return 0;
+    if (ctx->count >= kMaxModules) {
+        ctx->truncated = true;
+        return 1;  // stop iteration; table full
+    }
     uintptr_t lo = UINTPTR_MAX, hi = 0;
     for (int i = 0; i < info->dlpi_phnum; ++i) {
         const auto& ph = info->dlpi_phdr[i];
@@ -161,7 +178,7 @@ int moduleSnapshotCallback(struct dl_phdr_info* info, size_t, void*) {
         if (e > hi) hi = e;
     }
     if (lo == UINTPTR_MAX) return 0;
-    ModuleEntry& m = g_modules[g_moduleCount];
+    ModuleEntry& m = ctx->table->entries[ctx->count];
     m.base = uintptr_t(info->dlpi_addr);
     m.start = m.base + lo;
     m.end = m.base + hi;
@@ -175,8 +192,34 @@ int moduleSnapshotCallback(struct dl_phdr_info* info, size_t, void*) {
         ++k;
     }
     m.name[k] = '\0';
-    ++g_moduleCount;
+    ++ctx->count;
     return 0;
+}
+
+bool tableHas(const ModuleTable& table, const char* needle) {
+    for (int i = 0; i < table.count; ++i)
+        if (std::strstr(table.entries[i].name, needle)) return true;
+    return false;
+}
+
+void snapshotModules(const char* reason) {
+    const int previousActive = int(g_activeTable);
+    const int inactive = 1 - previousActive;
+    ModuleTable& table = g_moduleTables[inactive];
+    table.count = 0;
+    SnapshotContext ctx{&table, 0, false};
+    ::dl_iterate_phdr(moduleSnapshotCallback, &ctx);
+    table.count = ctx.count;  // publish count before flipping the active index
+    g_activeTable = inactive;
+    std::fprintf(stderr,
+                 "[android][tid=%ld] modules %s: count=%d prev=%d truncated=%d "
+                 "libfugue=%d widgets=%d gui=%d core=%d android=%d libc++=%d platform=%d\n",
+                 currentTid(), reason ? reason : "refresh", table.count, g_moduleTables[previousActive].count,
+                 ctx.truncated ? 1 : 0, tableHas(table, "libfugue-android") ? 1 : 0,
+                 tableHas(table, "libQt6Widgets") ? 1 : 0, tableHas(table, "libQt6Gui") ? 1 : 0,
+                 tableHas(table, "libQt6Core") ? 1 : 0, tableHas(table, "libQt6Android") ? 1 : 0,
+                 tableHas(table, "libc++_shared") ? 1 : 0, tableHas(table, "libplugins_platforms_qtforandroid") ? 1 : 0);
+    std::fflush(stderr);
 }
 
 void terminateHandler() {
@@ -296,10 +339,8 @@ void androidDiagSetup(const QString& stateDir) {
                  QSysInfo::kernelType().toUtf8().constData(), QSysInfo::kernelVersion().toUtf8().constData());
     std::fprintf(stderr, "[android] stateDir=%s log=%s\n", stateDir.toUtf8().constData(),
                  logPath.toUtf8().constData());
-    g_moduleCount = 0;
-    ::dl_iterate_phdr(moduleSnapshotCallback, nullptr);
-    std::fprintf(stderr, "[android] modules snapshotted=%d\n", g_moduleCount);
-    std::fflush(stderr);
+    snapshotModules("startup");
+    androidDiagDumpMaps("startup");
 
     g_prevHandler = qInstallMessageHandler(qtMessageHandler);
     std::set_terminate(terminateHandler);
@@ -311,6 +352,24 @@ void androidDiagSetup(const QString& stateDir) {
     ::sigaction(SIGBUS, &sa, nullptr);
     ::sigaction(SIGILL, &sa, nullptr);
     ::sigaction(SIGFPE, &sa, nullptr);
+}
+
+void androidDiagSnapshotModules(const char* reason) { snapshotModules(reason); }
+
+void androidDiagDumpMaps(const char* label) {
+    const char* tag = label && *label ? label : "maps";
+    std::fprintf(stderr, "\n===== /proc/self/maps (%s) =====\n", tag);
+    QFile f(QStringLiteral("/proc/self/maps"));
+    if (f.open(QIODevice::ReadOnly)) {
+        const QByteArray data = f.readAll();
+        std::fwrite(data.constData(), 1, size_t(data.size()), stderr);
+        if (!data.endsWith('\n')) std::fputc('\n', stderr);
+        std::fflush(stderr);
+    } else {
+        std::fprintf(stderr, "(cannot read /proc/self/maps: %s)\n", std::strerror(errno));
+    }
+    std::fprintf(stderr, "===== end /proc/self/maps (%s) =====\n", tag);
+    std::fflush(stderr);
 }
 
 void androidDiagCheckpoint(const QString& text) {

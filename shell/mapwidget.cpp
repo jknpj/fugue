@@ -1,6 +1,9 @@
 #include "shell/gpubackend.h"
 #include "shell/mapwidget.h"
 #include "shell/spriterenderer.h"
+#ifdef Q_OS_ANDROID
+#include "app/androiddiag.h"
+#endif
 #include <QFile>
 #include <QGuiApplication>
 #include <QOffscreenSurface>
@@ -34,6 +37,36 @@ static void initMapResources() { Q_INIT_RESOURCE(mapshaders); }
 
 namespace fugue::shell {
 namespace {
+#ifdef Q_OS_ANDROID
+class AndroidMapScope {
+public:
+    explicit AndroidMapScope(const char* what)
+        : exit_(QStringLiteral("[android] ") + QString::fromLatin1(what) + QStringLiteral(" exit")) {
+        fugue::app::androidDiagCheckpoint(QStringLiteral("[android] ") + QString::fromLatin1(what) +
+                                          QStringLiteral(" enter"));
+    }
+    ~AndroidMapScope() { fugue::app::androidDiagCheckpoint(exit_); }
+
+private:
+    QString exit_;
+};
+int g_androidRenderCount = 0;
+int g_androidFrequentEventCount = 0;
+const char* androidEventName(int type) {
+    switch (type) {
+        case QEvent::Paint: return "Paint";
+        case QEvent::UpdateRequest: return "UpdateRequest";
+        case QEvent::UpdateLater: return "UpdateLater";
+        case QEvent::Show: return "Show";
+        case QEvent::Hide: return "Hide";
+        case QEvent::Resize: return "Resize";
+        case QEvent::PlatformSurface: return "PlatformSurface";
+        case QEvent::WindowActivate: return "WindowActivate";
+        case QEvent::WindowDeactivate: return "WindowDeactivate";
+        default: return "other";
+    }
+}
+#endif
 QShader shader(const char* path) {
     QFile f(QString::fromUtf8(path));
     if (!f.open(QIODevice::ReadOnly)) return {};
@@ -246,9 +279,17 @@ void MapWidget::placeMetrics() {
     overlay_->move(8, 8);
 }
 void MapWidget::resizeEvent(QResizeEvent* event) {
+#ifdef Q_OS_ANDROID
+    fugue::app::androidDiagCheckpoint(QStringLiteral("[android] MapWidget resizeEvent enter %1x%2")
+                                          .arg(event->size().width())
+                                          .arg(event->size().height()));
+#endif
     QRhiWidget::resizeEvent(event);
     placeMetrics();
     if (presentationChanged) presentationChanged();
+#ifdef Q_OS_ANDROID
+    fugue::app::androidDiagCheckpoint(QStringLiteral("[android] MapWidget resizeEvent exit"));
+#endif
 }
 QString MapWidget::createdBackend() const { return rhi() ? QString::fromLatin1(rhi()->backendName()) : QString(); }
 MapWidget::~MapWidget() {
@@ -448,6 +489,28 @@ void MapWidget::sendUnpicked(MapPointer::Kind kind) {
     input_(p);
 }
 bool MapWidget::event(QEvent* e) {
+#ifdef Q_OS_ANDROID
+    const QEvent::Type t = e->type();
+    const bool important = t == QEvent::Show || t == QEvent::Hide || t == QEvent::Resize ||
+                           t == QEvent::PlatformSurface || t == QEvent::WindowActivate ||
+                           t == QEvent::WindowDeactivate;
+    const bool frequent = t == QEvent::Paint || t == QEvent::UpdateRequest || t == QEvent::UpdateLater;
+    bool traceEvent = important;
+    if (!important && frequent) {
+        ++g_androidFrequentEventCount;
+        traceEvent = g_androidFrequentEventCount <= 20 || (g_androidFrequentEventCount % 60 == 0);
+    }
+    struct AndroidEventScope {
+        bool on;
+        ~AndroidEventScope() {
+            if (on) fugue::app::androidDiagCheckpoint(QStringLiteral("[android] MapWidget event exit"));
+        }
+    } androidEventScope{traceEvent};
+    if (traceEvent)
+        fugue::app::androidDiagCheckpoint(QStringLiteral("[android] MapWidget event enter type=%1 %2")
+                                              .arg(int(t))
+                                              .arg(QString::fromLatin1(androidEventName(int(t)))));
+#endif
     if (e->type() == QEvent::FocusOut || e->type() == QEvent::WindowDeactivate || e->type() == QEvent::UngrabMouse)
         cancelGestures();
     return QRhiWidget::event(e);
@@ -719,6 +782,9 @@ void MapWidget::initFailed(const char* step) {
            true);
 }
 void MapWidget::initialize(QRhiCommandBuffer*) {
+#ifdef Q_OS_ANDROID
+    AndroidMapScope androidTrace("MapWidget initialize");
+#endif
     // QRhiWidget also calls initialize on output resize/DPR changes. Only its
     // presentation pass depends on that output; keep native scene/icon resources.
     if (resourceRhi_ == rhi() && presentPipeline_) {
@@ -839,6 +905,19 @@ bool MapWidget::ensureScene(QSize size) {
     return true;
 }
 void MapWidget::render(QRhiCommandBuffer* cb) {
+#ifdef Q_OS_ANDROID
+    const int androidRenderNo = ++g_androidRenderCount;
+    const bool androidTraceRender = androidRenderNo <= 30 || (androidRenderNo % 60 == 0);
+    struct AndroidRenderScope {
+        bool on;
+        ~AndroidRenderScope() {
+            if (on) fugue::app::androidDiagCheckpoint(QStringLiteral("[android] MapWidget render exit"));
+        }
+    } androidRenderScope{androidTraceRender};
+    if (androidTraceRender)
+        fugue::app::androidDiagCheckpoint(
+            QStringLiteral("[android] MapWidget render #%1 enter").arg(androidRenderNo));
+#endif
     // Even if the GUI notification has not run yet, use the newest complete frame
     // available now, not the one that originally requested this redraw.
     if (mailbox_) {
