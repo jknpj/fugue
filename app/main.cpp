@@ -674,6 +674,13 @@ int clientMain(int argc, char** argv) {  // called by app/launcher.cpp's main() 
     const std::string argv0 = argv[0];
     gLinkSpawned = qEnvironmentVariableIsSet("FUGUE_LINK_CLIENT");
     auto followWorld = [&](const QString& url) {
+#ifdef Q_OS_ANDROID
+        std::fprintf(stderr, "[app] world link %s: opening a second client is not supported on Android yet\n",
+                     url.left(200).toUtf8().constData());
+        win.appendChat(QStringList{
+            "<font color=\"red\">Link not followed: opening a second client is not supported on Android yet.</font>"});
+        return;
+#else
         std::string why;
         auto args = fugue::pager::worldLinkArgs(preQtArgs, hostTaken, asDreamSeeker, url.toStdString(), &why);
         std::fprintf(stderr, "[app] world link %s: %s\n", url.left(200).toUtf8().constData(),
@@ -692,6 +699,7 @@ int clientMain(int argc, char** argv) {  // called by app/launcher.cpp's main() 
         gLinkSpawned = true;
         if (!fugue::pager::runSelf(argv0, *args, true, &why, {"FUGUE_LINK_CLIENT=1"}))
             std::fprintf(stderr, "[app] %s\n", why.c_str());
+#endif
     };
     // The player's per-server macro list follows the window to a linked server, and stays across a link to the same one.
     fugue::shell::ServerKey serverKey(QString::fromStdString(cfg.host), cfg.port);
