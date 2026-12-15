@@ -23,6 +23,7 @@
 #include <QPushButton>
 #include <QScreen>
 #include <QScrollArea>
+#include <QScroller>
 #include <QSettings>
 #include <QSizePolicy>
 #include <QThread>
@@ -55,20 +56,24 @@ public:
         setModal(true);
 
         auto* outer = new QVBoxLayout(this);
-        outer->setContentsMargins(0, 0, 0, 0);
-        outer->setSpacing(0);
+        outer->setContentsMargins(8, 8, 8, 8);
+        outer->setSpacing(6);
         scrollArea_ = new QScrollArea(this);
         scrollArea_->setWidgetResizable(true);
         scrollArea_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
         scrollArea_->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
         scrollArea_->setFrameShape(QFrame::NoFrame);
-        outer->addWidget(scrollArea_);
+        scrollArea_->setMinimumHeight(60);
+        outer->addWidget(scrollArea_, 1);
+        // Qt Widgets on Android receives synthesized mouse events for touch drags; this makes the viewport drag-scroll
+        // with kinetic movement. Fields remain tappable/editable because they receive their own press/drag events.
+        QScroller::grabGesture(scrollArea_->viewport(), QScroller::LeftMouseButtonGesture);
 
         auto* content = new QWidget(scrollArea_);
         content->setAutoFillBackground(true);
         scrollArea_->setWidget(content);
         auto* layout = new QVBoxLayout(content);
-        layout->setContentsMargins(12, 8, 12, 8);
+        layout->setContentsMargins(4, 4, 4, 4);
         layout->setSpacing(6);
 
         auto* header = new QHBoxLayout();
@@ -127,22 +132,23 @@ public:
 
         layout->addStretch(1);
 
+        // Pinned button row: stays visible below the scroll area even when the IME shrinks the viewport.
         auto* buttons = new QHBoxLayout();
         buttons->setContentsMargins(0, 0, 0, 0);
         buttons->setSpacing(6);
-        signInBtn_ = new QPushButton(QStringLiteral("Sign in and connect"), content);
+        signInBtn_ = new QPushButton(QStringLiteral("Sign in and connect"), this);
         signInBtn_->setDefault(true);
         signInBtn_->setMinimumHeight(44);
         signInBtn_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
         buttons->addWidget(signInBtn_, 2);
-        guestBtn_ = new QPushButton(QStringLiteral("Play as guest"), content);
+        guestBtn_ = new QPushButton(QStringLiteral("Play as guest"), this);
         guestBtn_->setMinimumHeight(44);
         guestBtn_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
         buttons->addWidget(guestBtn_, 1);
-        cancelBtn_ = new QPushButton(QStringLiteral("Cancel"), content);
+        cancelBtn_ = new QPushButton(QStringLiteral("Cancel"), this);
         cancelBtn_->setMinimumHeight(44);
         buttons->addWidget(cancelBtn_);
-        layout->addLayout(buttons);
+        outer->addLayout(buttons);
 
         QScreen* scr = screen();
         if (!scr) scr = QGuiApplication::primaryScreen();
