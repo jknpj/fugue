@@ -53,6 +53,7 @@
 #ifdef Q_OS_ANDROID
 #include <QMessageBox>
 #include <QStandardPaths>
+#include "app/androiddiag.h"
 #include "app/androidstart.h"
 #endif
 #if defined(__linux__) && !defined(__ANDROID__)
@@ -235,16 +236,29 @@ int clientMain(int argc, char** argv) {  // called by app/launcher.cpp's main() 
 #ifdef Q_OS_ANDROID
         QString stateDir = cp.value(oState);
         if (stateDir.isEmpty()) stateDir = QDir::homePath() + "/.fugue";
+        fugue::app::androidDiagCheckpoint(QStringLiteral("[android] start dialog: showing (stateDir=%1)").arg(stateDir));
         const fugue::app::AndroidStartResult start = fugue::app::runAndroidStartDialog(stateDir);
+        fugue::app::androidDiagCheckpoint(
+            QStringLiteral("[android] start dialog returned action=%1 target=%2 account=%3 keyTxt=%4")
+                .arg(int(start.action))
+                .arg(QString::fromStdString(start.target))
+                .arg(QString::fromStdString(start.account))
+                .arg(start.keyTxtPath.empty() ? QStringLiteral("<none>") : QStringLiteral("<set>")));
         if (start.action == fugue::app::AndroidStartResult::Cancel) return 0;
         target = fugue::pager::parseTarget(start.target, &terr);
         if (!target) {
             std::fprintf(stderr, "fugue-qt: %s\n", terr.c_str());
+            fugue::app::androidDiagCheckpoint(QStringLiteral("[android] parseTarget failed: %1").arg(QString::fromStdString(terr)));
             return 2;
         }
         androidAccountGiven = true;
         androidAccount = start.account;  // empty for Guest ("--account \"\"")
         if (!start.keyTxtPath.empty()) qputenv("FUGUE_KEYTXT", QByteArray::fromStdString(start.keyTxtPath));
+        fugue::app::androidDiagCheckpoint(
+            QStringLiteral("[android] parseTarget ok target=%1 accountGiven=%2 guest=%3")
+                .arg(QString::fromStdString(*target))
+                .arg(androidAccountGiven ? 1 : 0)
+                .arg(androidAccount.empty() ? 1 : 0));
 #else
         switch (fugue::pager::noTargetAction(preQtArgs.size() + 1, ds)) {
             case fugue::pager::NoTarget::QuietExit: return 0;  // DreamSeeker opens no window and exits
@@ -274,8 +288,16 @@ int clientMain(int argc, char** argv) {  // called by app/launcher.cpp's main() 
         target = fugue::pager::parseTarget(rawTarget, &terr);
         if (!target) {
             std::fprintf(stderr, "fugue-qt: %s\n", terr.c_str());
+#ifdef Q_OS_ANDROID
+            fugue::app::androidDiagCheckpoint(
+                QStringLiteral("[android] explicit parseTarget failed: %1").arg(QString::fromStdString(terr)));
+#endif
             return 2;
         }
+#ifdef Q_OS_ANDROID
+        fugue::app::androidDiagCheckpoint(
+            QStringLiteral("[android] explicit parseTarget ok target=%1").arg(QString::fromStdString(*target)));
+#endif
     }
     QString conn = QString::fromStdString(*target);
     int colon = conn.lastIndexOf(':');
@@ -311,11 +333,27 @@ int clientMain(int argc, char** argv) {  // called by app/launcher.cpp's main() 
                      "pager::accountRequestFor\n");
         return 2;
     }
+#ifdef Q_OS_ANDROID
+    fugue::app::androidDiagCheckpoint(
+        QStringLiteral("[android] decideAccount: accountGiven=%1 account=%2 playerLaunch=%3")
+            .arg(areq.accountGiven ? 1 : 0)
+            .arg(QString::fromStdString(areq.account))
+            .arg(areq.playerLaunch ? 1 : 0));
+#endif
     fugue::pager::AccountDecision ad = fugue::pager::decideAccount(areq);
+#ifdef Q_OS_ANDROID
+    fugue::app::androidDiagCheckpoint(
+        QStringLiteral("[android] decideAccount result kind=%1 account=%2 reason=%3")
+            .arg(int(ad.kind))
+            .arg(QString::fromStdString(ad.account))
+            .arg(QString::fromStdString(ad.reason)));
+#endif
     if (ad.kind == fugue::pager::AccountDecision::Fail) {
         std::fprintf(stderr, "account login: %s\n", ad.reason.c_str());
 #ifdef Q_OS_ANDROID
         QMessageBox::warning(nullptr, QStringLiteral("Account sign-in failed"), QString::fromStdString(ad.reason));
+        fugue::app::androidDiagCheckpoint(
+            QStringLiteral("[android] decideAccount failed: %1").arg(QString::fromStdString(ad.reason)));
 #endif
         return 2;
     }
@@ -326,6 +364,11 @@ int clientMain(int argc, char** argv) {  // called by app/launcher.cpp's main() 
                      ad.fromPager ? " (signed in through the pager)" : "", ad.login->source.c_str());
         // Hub-ready for every account login: a hub server answers the Login with a CertChallenge and initialises the
         // world only after our hub-minted CertAnswer (pager/hubcert.h). No secret is logged.
+#ifdef Q_OS_ANDROID
+        fugue::app::androidDiagCheckpoint(QStringLiteral("[android] wireHubCert: start account=%1 source=%2")
+                                              .arg(QString::fromStdString(cfg.accountLabel))
+                                              .arg(QString::fromStdString(ad.login->source)));
+#endif
         std::string hwhy;
         if (fugue::pager::wireHubCert(cfg, *ad.login, &hwhy))
             std::fprintf(stderr,
@@ -334,14 +377,32 @@ int clientMain(int argc, char** argv) {  // called by app/launcher.cpp's main() 
         else
             std::fprintf(stderr, "[app] hub-registered servers will NOT initialise the world for this account: %s\n",
                          hwhy.c_str());
+#ifdef Q_OS_ANDROID
+        fugue::app::androidDiagCheckpoint(QStringLiteral("[android] wireHubCert: done (see preceding log line)"));
+#endif
     } else {
         std::fprintf(stderr, "[app] %s\n", ad.reason.c_str());
     }
 
+#ifdef Q_OS_ANDROID
+    fugue::app::androidDiagCheckpoint(QStringLiteral("[android] constructing SessionWorker host=%1 port=%2 stateDir=%3")
+                                          .arg(QString::fromStdString(cfg.host))
+                                          .arg(unsigned(cfg.port))
+                                          .arg(QString::fromStdString(cfg.stateDir)));
+#endif
     SessionWorker worker(cfg);
+#ifdef Q_OS_ANDROID
+    fugue::app::androidDiagCheckpoint(QStringLiteral("[android] SessionWorker constructed"));
+#endif
     fugue::shell::BrowseHost::setStorageDir(
         QString::fromStdString((cfg.stateDir.empty() ? fugue::net::defaultStateDir() : cfg.stateDir) + "/web"));
+#ifdef Q_OS_ANDROID
+    fugue::app::androidDiagCheckpoint(QStringLiteral("[android] SkinWindow: constructing"));
+#endif
     fugue::shell::SkinWindow win;
+#ifdef Q_OS_ANDROID
+    fugue::app::androidDiagCheckpoint(QStringLiteral("[android] SkinWindow: constructed"));
+#endif
     worker.setMapMetrics(win.mapMetrics());
     worker.setMapMailbox(win.mapMailbox());
     worker.setMapRoutes(win.mapRoutes());
@@ -560,6 +621,7 @@ int clientMain(int argc, char** argv) {  // called by app/launcher.cpp's main() 
         std::fprintf(stderr, "[app] %s\n",
                      err.isEmpty() ? "logged in" : ("LOGIN FAILED: " + err.toStdString()).c_str());
 #ifdef Q_OS_ANDROID
+        fugue::app::androidDiagCheckpoint(QStringLiteral("[android] loggedIn signal err=%1").arg(err));
         if (!err.isEmpty()) {
             win.appendChat(QStringList{"<font color=\"red\">Connection failed: " + err.toHtmlEscaped() + "</font>"});
             QMessageBox::warning(&win, QStringLiteral("Connection failed"),
@@ -752,8 +814,17 @@ int clientMain(int argc, char** argv) {  // called by app/launcher.cpp's main() 
         win.appendChat(QStringList{"<font color=\"red\">" + l.toHtmlEscaped() + "</font>"});
     });
 
+#ifdef Q_OS_ANDROID
+    fugue::app::androidDiagCheckpoint(QStringLiteral("[android] SkinWindow: showing"));
+#endif
     win.show();
+#ifdef Q_OS_ANDROID
+    fugue::app::androidDiagCheckpoint(QStringLiteral("[android] SkinWindow: shown; starting SessionWorker"));
+#endif
     worker.start();
+#ifdef Q_OS_ANDROID
+    fugue::app::androidDiagCheckpoint(QStringLiteral("[android] SessionWorker: started"));
+#endif
 
 #ifndef FUGUE_RELEASE
     // Dev hook: FUGUE_AUTO_RIGHTCLICK="x,y[,delaySec]" sends a right click at map-image pixel x,y after the delay
@@ -809,13 +880,24 @@ int clientMain(int argc, char** argv) {  // called by app/launcher.cpp's main() 
         if (gInt) app.quit();
     });
     intPoll.start(100);
+#ifdef Q_OS_ANDROID
+    fugue::app::androidDiagCheckpoint(QStringLiteral("[android] entering app.exec()"));
+#endif
     int rc = app.exec();
+#ifdef Q_OS_ANDROID
+    fugue::app::androidDiagCheckpoint(QStringLiteral("[android] app.exec() returned rc=%1").arg(rc));
+#endif
     worker.requestStop();
-    if (!worker.wait(4000)) {
+    const bool stopped = worker.wait(4000);
+    if (!stopped) {
         std::fprintf(stderr, "[app] session thread did not stop; terminating\n");
         worker.terminate();
         worker.wait(1000);
     }
+#ifdef Q_OS_ANDROID
+    fugue::app::androidDiagCheckpoint(QStringLiteral("[android] worker stop result=%1")
+                                          .arg(stopped ? QStringLiteral("clean") : QStringLiteral("terminated")));
+#endif
     return rc;
 }
 
@@ -829,9 +911,11 @@ int main(int argc, char** argv) {
     QString stateDir = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
     if (stateDir.isEmpty()) stateDir = QDir::homePath() + "/.fugue";
     QDir().mkpath(stateDir);
+    fugue::app::androidDiagSetup(stateDir);  // redirects stderr to <stateDir>/fugue.log, installs handlers
     // Keep all HOME-relative account/identity/sid state in app-private storage too.
     qputenv("HOME", stateDir.toUtf8());
     std::fprintf(stderr, "[app] android state dir: %s\n", stateDir.toUtf8().constData());
+    fugue::app::androidDiagCheckpoint(QStringLiteral("[android] main: entering clientMain"));
     std::vector<std::string> args{argc > 0 && argv[0] ? argv[0] : "fugue-android"};
     args.push_back("--state-dir");
     args.push_back(stateDir.toStdString());
@@ -841,6 +925,9 @@ int main(int argc, char** argv) {
     cargv.reserve(args.size() + 1);
     for (std::string& a : args) cargv.push_back(a.data());
     cargv.push_back(nullptr);
-    return clientMain(int(cargv.size()) - 1, cargv.data());
+    const int rc = clientMain(int(cargv.size()) - 1, cargv.data());
+    fugue::app::androidDiagCheckpoint(QStringLiteral("[android] main: clientMain returned rc=%1").arg(rc));
+    fugue::app::androidDiagFinish(rc);
+    return rc;
 }
 #endif

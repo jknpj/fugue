@@ -2,23 +2,27 @@
 // The password lives only in memory for one signIn() call and is never saved or logged. Settings store only the
 // server address and account name under <AppDataLocation>/settings.ini.
 #include "app/androidstart.h"
+#include "app/androiddiag.h"
 #include "account/keyblock.h"
 #include "account/login.h"
 #include "account/records.h"
 #include "pager/signin.h"
 #include "pager/target.h"
+#include <QClipboard>
 #include <QCloseEvent>
 #include <QDialog>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
 #include <QFont>
+#include <QFontDatabase>
 #include <QFrame>
 #include <QGridLayout>
 #include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
+#include <QPlainTextEdit>
 #include <QPointer>
 #include <QPushButton>
 #include <QScreen>
@@ -88,7 +92,19 @@ public:
         auto* subtitle = new QLabel(QStringLiteral("Connect to a BYOND server"), content);
         header->addWidget(subtitle);
         header->addStretch(1);
+        logsBtn_ = new QPushButton(QStringLiteral("Logs"), content);
+        logsBtn_->setMinimumHeight(40);
+        logsBtn_->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+        header->addWidget(logsBtn_);
         layout->addLayout(header);
+
+        if (androidDiagPreviousRunCrashed(stateDir_)) {
+            auto* crashNote =
+                new QLabel(QStringLiteral("Previous run ended unexpectedly - tap Logs and Copy to share it"), content);
+            crashNote->setWordWrap(true);
+            crashNote->setStyleSheet(QStringLiteral("color: #b00020;"));
+            layout->addWidget(crashNote);
+        }
 
         auto* form = new QGridLayout();
         form->setContentsMargins(0, 0, 0, 0);
@@ -175,6 +191,7 @@ public:
         connect(guestBtn_, &QPushButton::clicked, this, [this] { submitGuest(); });
         connect(cancelBtn_, &QPushButton::clicked, this, [this] { reject(); });
         connect(passEdit_, &QLineEdit::returnPressed, this, [this] { submitSignIn(); });
+        connect(logsBtn_, &QPushButton::clicked, this, [this] { openLogs(); });
     }
 
     ~AndroidStartDialog() override {
@@ -225,6 +242,51 @@ private:
         revealStatus();
     }
 
+    void openLogs() {
+        QDialog dlg(this);
+        dlg.setWindowTitle(QStringLiteral("Fugue logs"));
+        dlg.setModal(true);
+        QScreen* scr = screen();
+        if (!scr) scr = QGuiApplication::primaryScreen();
+        int maxW = 560, maxH = 340;
+        if (scr) {
+            const QRect avail = scr->availableGeometry();
+            maxW = qMax(240, avail.width() - 24);
+            maxH = qMax(180, avail.height() - 24);
+        }
+        dlg.setMinimumWidth(qMin(320, maxW));
+        dlg.setMaximumWidth(maxW);
+        dlg.setMaximumHeight(maxH);
+        auto* lay = new QVBoxLayout(&dlg);
+        lay->setContentsMargins(8, 8, 8, 8);
+        lay->setSpacing(6);
+        auto* view = new QPlainTextEdit(&dlg);
+        view->setReadOnly(true);
+        view->setPlainText(androidDiagReadTail(stateDir_, 400));
+        QFont mono = QFontDatabase::systemFont(QFontDatabase::FixedFont);
+        view->setFont(mono);
+        lay->addWidget(view, 1);
+        QScroller::grabGesture(view->viewport(), QScroller::LeftMouseButtonGesture);
+        auto* buttons = new QHBoxLayout();
+        buttons->setContentsMargins(0, 0, 0, 0);
+        buttons->setSpacing(6);
+        auto* copyBtn = new QPushButton(QStringLiteral("Copy"), &dlg);
+        copyBtn->setMinimumHeight(44);
+        copyBtn->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+        auto* closeBtn = new QPushButton(QStringLiteral("Close"), &dlg);
+        closeBtn->setMinimumHeight(44);
+        buttons->addWidget(copyBtn, 1);
+        buttons->addWidget(closeBtn);
+        lay->addLayout(buttons);
+        connect(copyBtn, &QPushButton::clicked, &dlg, [view, copyBtn] {
+            QGuiApplication::clipboard()->setText(view->toPlainText());
+            copyBtn->setText(QStringLiteral("Copied"));
+        });
+        connect(closeBtn, &QPushButton::clicked, &dlg, &QDialog::accept);
+        dlg.resize(qMin(520, maxW), qMin(maxH, qMax(240, sizeHint().height() + 120)));
+        dlg.exec();
+    }
+
     void setBusy(bool busy) {
         busy_ = busy;
         serverEdit_->setEnabled(!busy);
@@ -233,6 +295,7 @@ private:
         signInBtn_->setEnabled(!busy);
         guestBtn_->setEnabled(!busy);
         cancelBtn_->setEnabled(!busy);
+        logsBtn_->setEnabled(!busy);
         if (busy) {
             status_->setStyleSheet(QStringLiteral("color: #333333;"));
             status_->setText(QStringLiteral("Signing in to BYOND..."));
@@ -342,6 +405,7 @@ private:
     QLineEdit* accountEdit_ = nullptr;
     QLineEdit* passEdit_ = nullptr;
     QLabel* status_ = nullptr;
+    QPushButton* logsBtn_ = nullptr;
     QPushButton* signInBtn_ = nullptr;
     QPushButton* guestBtn_ = nullptr;
     QPushButton* cancelBtn_ = nullptr;
