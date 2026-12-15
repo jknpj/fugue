@@ -3,6 +3,7 @@
 #include "shell/spriterenderer.h"
 #ifdef Q_OS_ANDROID
 #include "app/androiddiag.h"
+#include <QTouchEvent>
 #endif
 #include <QFile>
 #include <QGuiApplication>
@@ -161,6 +162,14 @@ MapWidget::MapWidget(QWidget* parent) : QRhiWidget(parent) {
 #endif
     setMouseTracking(true);
     setFocusPolicy(Qt::StrongFocus);
+#ifdef Q_OS_ANDROID
+    setAttribute(Qt::WA_AcceptTouchEvents);
+    touchTimer_ = new QTimer(this);
+    touchTimer_->setSingleShot(true);
+    touchTimer_->setTimerType(Qt::PreciseTimer);
+    touchTimer_->setInterval(500);
+    connect(touchTimer_, &QTimer::timeout, this, &MapWidget::touchLongPress);
+#endif
     overlay_ = new QLabel(this);
     overlay_->setObjectName("mapPerformanceOverlay");
     overlay_->setAttribute(Qt::WA_TransparentForMouseEvents);
@@ -511,11 +520,21 @@ bool MapWidget::event(QEvent* e) {
                                               .arg(int(t))
                                               .arg(QString::fromLatin1(androidEventName(int(t)))));
 #endif
+#ifdef Q_OS_ANDROID
+    if (e->type() == QEvent::TouchBegin || e->type() == QEvent::TouchUpdate ||
+        e->type() == QEvent::TouchEnd || e->type() == QEvent::TouchCancel) {
+        touchEvent(static_cast<QTouchEvent*>(e));
+        return true;
+    }
+#endif
     if (e->type() == QEvent::FocusOut || e->type() == QEvent::WindowDeactivate || e->type() == QEvent::UngrabMouse)
         cancelGestures();
     return QRhiWidget::event(e);
 }
 void MapWidget::cancelGestures() {
+#ifdef Q_OS_ANDROID
+    resetTouchState();
+#endif
     const auto presses = std::exchange(presses_, {});
     if (!presses.isEmpty()) hoverArmed_ = false;
     for (const auto& press : presses)
@@ -534,11 +553,11 @@ void MapWidget::cancelGestures() {
             input_(p);  // balance Down, never synthesize Click/Drop on cancellation
         }
 }
-std::optional<MapPointer> MapWidget::gesturePointer(QMouseEvent* e, Qt::MouseButton button,
-                                                    const MapPointer& source) const {
+std::optional<MapPointer> MapWidget::gesturePointer(QPointF position, QPoint global, Qt::KeyboardModifiers mods,
+                                                    Qt::MouseButton button, const MapPointer& source) const {
     if (source.session != inputGeometry_.session || source.z != inputGeometry_.z) return {};
-    if (rect().contains(e->position().toPoint()))
-        return pointerAt(e->position(), e->globalPosition().toPoint(), e->modifiers(), button);
+    if (rect().contains(position.toPoint()))
+        return pointerAt(position, global, mods, button);
     auto p = source;
     p.outside = true;
     p.click.over = p.click.loc = proto::enc::nullRef();
@@ -548,11 +567,11 @@ std::optional<MapPointer> MapWidget::gesturePointer(QMouseEvent* e, Qt::MouseBut
     p.visHit.reset();
     p.imageId = 0;
     p.imageIdentity = 0;
-    p.global = e->globalPosition().toPoint();
+    p.global = global;
     p.click.locStr.clear();
     p.click.control.clear();
-    p.click.mods = {bool(e->modifiers() & Qt::ControlModifier), bool(e->modifiers() & Qt::ShiftModifier),
-                    bool(e->modifiers() & Qt::AltModifier)};
+    p.click.mods = {bool(mods & Qt::ControlModifier), bool(mods & Qt::ShiftModifier),
+                    bool(mods & Qt::AltModifier)};
     for (auto* w = QApplication::widgetAt(p.global); w && w->window() == window(); w = w->parentWidget()) {
         const auto control = w->property("fugueControl").toString();
         if (!control.isEmpty()) {
@@ -561,7 +580,7 @@ std::optional<MapPointer> MapWidget::gesturePointer(QMouseEvent* e, Qt::MouseBut
             // area is named by the map's full id as the location (stock 516.1689: a drag released on a second map's
             // empty area reaches MouseUp and MouseDrop with that map as over_control).
             if (auto* other = dynamic_cast<MapWidget*>(w); other && other != this) {
-                if (auto hit = other->pointerAt(other->mapFromGlobal(p.global), p.global, e->modifiers(), button);
+                if (auto hit = other->pointerAt(other->mapFromGlobal(p.global), p.global, mods, button);
                     hit && !hit->renderedScene.isEmpty())
                     return hit;
                 p.click.locStr = p.click.control;  // a map with no picture: all of it is its empty area
@@ -571,14 +590,14 @@ std::optional<MapPointer> MapWidget::gesturePointer(QMouseEvent* e, Qt::MouseBut
     }
     return p;
 }
-void MapWidget::moveGestures(QMouseEvent* e) {
+void MapWidget::moveGestures(QPointF position, QPoint global, Qt::KeyboardModifiers mods, Qt::MouseButtons buttons) {
     for (auto it = presses_.begin(); it != presses_.end();) {
         auto& press = it.value();
-        if (!(e->buttons() & Qt::MouseButton(it.key()))) {
+        if (!(buttons & Qt::MouseButton(it.key()))) {
             ++it;
             continue;
         }
-        auto p = gesturePointer(e, Qt::MouseButton(it.key()), *press.source);
+        auto p = gesturePointer(position, global, mods, Qt::MouseButton(it.key()), *press.source);
         if (!p) {  // the scene changed under the button: no drag steps, the release ends it (mouseReleaseEvent)
             ++it;
             continue;
@@ -603,8 +622,74 @@ void MapWidget::moveGestures(QMouseEvent* e) {
         ++it;
     }
 }
+void MapWidget::pressPointer(QPointF position, QPoint global, Qt::KeyboardModifiers mods, Qt::MouseButton button) {
+    if (!input_ ||
+        (button != Qt::LeftButton && button != Qt::RightButton && button != Qt::MiddleButton))
+        return;
+    // A right press while the middle button is held does nothing, nor does its release: no MouseDown, no menu (stock
+    // 516.1689, tests/data/hover-world round3 mmidbefore).
+    if (button == Qt::RightButton && presses_.contains(int(Qt::MiddleButton))) return;
+    if (button == Qt::MiddleButton) middleFromMenu_ = false;
+    setFocus(Qt::MouseFocusReason);
+    if (auto p = pointerAt(position, global, mods, button);
+        p && (!p->backgroundHidden || (button == Qt::RightButton && p->insideScene))) {
+        // A menu-only footprint has no alpha hit. The worker still rejects its
+        // Down/Up and popup-disabled Click; popup candidates validate separately.
+        p->kind = MapPointer::Down;
+        // The popup's own mouse grab delivers the press that closed it right after it hides.
+        p->closedPopup =
+            button == Qt::RightButton && closedPopupTimer_.isValid() && closedPopupTimer_.elapsed() < 250;
+        closedPopupTimer_.invalidate();
+        presses_[int(button)] = {std::make_shared<const MapPointer>(*p), *p};
+        input_(*p);
+    }
+}
+bool MapWidget::releasePointer(QPointF position, QPoint global, Qt::KeyboardModifiers mods, Qt::MouseButton button) {
+    const int key = int(button);
+    // The middle press the verb menu took is released as if pressed where it is released.
+    if (input_ && button == Qt::MiddleButton && !presses_.contains(key) &&
+        std::exchange(middleFromMenu_, false))
+        if (auto p = pointerAt(position, global, mods, button); p && !p->backgroundHidden) {
+            p->kind = MapPointer::Down;
+            presses_[key] = {std::make_shared<const MapPointer>(*p), *p};
+        }
+    if (!input_ || !presses_.contains(key)) return false;
+    const auto press = presses_.take(key);
+    // Stock 516.1689 forgets what the pointer was over at any release, click or drop: the next move reports the atom
+    // under it again, even the same one at the same pixel, and leaving before any move reports nothing.
+    // The session forgets at the Up it gets, or at a bare Released when the release names nothing.
+    hoverArmed_ = false;
+    bool upSent = false;
+    if (auto p = gesturePointer(position, global, mods, button, *press.source)) {
+        upSent = true;
+        p->source = press.source;
+        p->kind = MapPointer::Up;
+        input_(*p);
+        if (press.dragged || !sameMapTarget(*press.source, *p)) {
+            p->kind = MapPointer::Drop;
+            input_(*p);
+        } else if (!p->outside) {
+            p->kind = press.dbl ? MapPointer::DoubleClick : MapPointer::Click;
+            input_(*p);
+        }
+    } else if (press.source->session == inputGeometry_.session &&
+               rect().contains(position.toPoint())) {
+        // The map moved to another z under the held button. The release is then an ordinary one on what is under the
+        // pointer now, and a click on it (stock 516.1689: pressed on an obj whose MouseDown moves the mob to another z,
+        // the release reaches MouseUp and Click of the turf there). Nothing of the old scene is named.
+        if (auto p = pointerAt(position, global, mods, button); p && !p->backgroundHidden) {
+            upSent = true;
+            p->kind = MapPointer::Up;
+            input_(*p);
+            p->kind = MapPointer::Click;
+            input_(*p);
+        }
+    }
+    if (!upSent) sendUnpicked(MapPointer::Released);
+    return true;
+}
 void MapWidget::mouseMoveEvent(QMouseEvent* e) {
-    moveGestures(e);
+    moveGestures(e->position(), e->globalPosition().toPoint(), e->modifiers(), e->buttons());
     hoverInside_ = rect().contains(e->position().toPoint());
     hoverArmed_ = hoverInside_;
     if (hoverInside_)
@@ -641,26 +726,7 @@ void MapWidget::mousePressEvent(QMouseEvent* e) {
         QRhiWidget::mousePressEvent(e);
         return;
     }
-    // A right press while the middle button is held does nothing, nor does its release: no MouseDown, no menu (stock
-    // 516.1689, tests/data/hover-world round3 mmidbefore).
-    if (e->button() == Qt::RightButton && presses_.contains(int(Qt::MiddleButton))) {
-        e->accept();
-        return;
-    }
-    if (e->button() == Qt::MiddleButton) middleFromMenu_ = false;
-    setFocus(Qt::MouseFocusReason);
-    if (auto p = pointerAt(e->position(), e->globalPosition().toPoint(), e->modifiers(), e->button());
-        p && (!p->backgroundHidden || (e->button() == Qt::RightButton && p->insideScene))) {
-        // A menu-only footprint has no alpha hit. The worker still rejects its
-        // Down/Up and popup-disabled Click; popup candidates validate separately.
-        p->kind = MapPointer::Down;
-        // The popup's own mouse grab delivers the press that closed it right after it hides.
-        p->closedPopup =
-            e->button() == Qt::RightButton && closedPopupTimer_.isValid() && closedPopupTimer_.elapsed() < 250;
-        closedPopupTimer_.invalidate();
-        presses_[int(e->button())] = {std::make_shared<const MapPointer>(*p), *p};
-        input_(*p);
-    }
+    pressPointer(e->position(), e->globalPosition().toPoint(), e->modifiers(), e->button());
     e->accept();
 }
 void MapWidget::mouseDoubleClickEvent(QMouseEvent* e) {
@@ -668,51 +734,10 @@ void MapWidget::mouseDoubleClickEvent(QMouseEvent* e) {
     if (auto it = presses_.find(int(e->button())); it != presses_.end()) it->dbl = true;
 }
 void MapWidget::mouseReleaseEvent(QMouseEvent* e) {
-    const int button = int(e->button());
-    // The middle press the verb menu took is released as if pressed where it is released.
-    if (input_ && e->button() == Qt::MiddleButton && !presses_.contains(button) &&
-        std::exchange(middleFromMenu_, false))
-        if (auto p = pointerAt(e->position(), e->globalPosition().toPoint(), e->modifiers(), e->button());
-            p && !p->backgroundHidden) {
-            p->kind = MapPointer::Down;
-            presses_[button] = {std::make_shared<const MapPointer>(*p), *p};
-        }
-    if (!input_ || !presses_.contains(button)) {
+    if (!releasePointer(e->position(), e->globalPosition().toPoint(), e->modifiers(), e->button())) {
         QRhiWidget::mouseReleaseEvent(e);
         return;
     }
-    const auto press = presses_.take(button);
-    // Stock 516.1689 forgets what the pointer was over at any release, click or drop: the next move reports the atom
-    // under it again, even the same one at the same pixel, and leaving before any move reports nothing.
-    // The session forgets at the Up it gets, or at a bare Released when the release names nothing.
-    hoverArmed_ = false;
-    bool upSent = false;
-    if (auto p = gesturePointer(e, e->button(), *press.source)) {
-        upSent = true;
-        p->source = press.source;
-        p->kind = MapPointer::Up;
-        input_(*p);
-        if (press.dragged || !sameMapTarget(*press.source, *p)) {
-            p->kind = MapPointer::Drop;
-            input_(*p);
-        } else if (!p->outside) {
-            p->kind = press.dbl ? MapPointer::DoubleClick : MapPointer::Click;
-            input_(*p);
-        }
-    } else if (press.source->session == inputGeometry_.session && rect().contains(e->position().toPoint())) {
-        // The map moved to another z under the held button. The release is then an ordinary one on what is under the
-        // pointer now, and a click on it (stock 516.1689: pressed on an obj whose MouseDown moves the mob to another z,
-        // the release reaches MouseUp and Click of the turf there). Nothing of the old scene is named.
-        if (auto p = pointerAt(e->position(), e->globalPosition().toPoint(), e->modifiers(), e->button());
-            p && !p->backgroundHidden) {
-            upSent = true;
-            p->kind = MapPointer::Up;
-            input_(*p);
-            p->kind = MapPointer::Click;
-            input_(*p);
-        }
-    }
-    if (!upSent) sendUnpicked(MapPointer::Released);
     e->accept();
 }
 void MapWidget::wheelEvent(QWheelEvent* e) {
@@ -747,6 +772,231 @@ void MapWidget::wheelEvent(QWheelEvent* e) {
 void MapWidget::contextMenuEvent(QContextMenuEvent* e) {
     e->accept();
 }  // worker handles the rendered right-button Click on release
+#ifdef Q_OS_ANDROID
+void MapWidget::resetTouchState() {
+    if (touchTimer_) touchTimer_->stop();
+    touchMode_ = TouchMode::None;
+    touchId_ = -1;
+    pinchId1_ = pinchId2_ = -1;
+    pinchLastDist_ = 0;
+    pinchAccum_ = 1.0;
+}
+void MapWidget::touchLongPress() {
+    if (!input_ || touchMode_ != TouchMode::Pending) return;
+    const qreal dx = touchLastPos_.x() - touchStartPos_.x();
+    const qreal dy = touchLastPos_.y() - touchStartPos_.y();
+    if (std::hypot(dx, dy) >= 12.0) return;
+    touchMode_ = TouchMode::LongPressed;
+    fugue::app::androidDiagCheckpoint(QStringLiteral("[android] map long-press x=%1 y=%2")
+                                          .arg(qRound(touchStartPos_.x()))
+                                          .arg(qRound(touchStartPos_.y())));
+    pressPointer(touchStartPos_, touchStartGlobal_, Qt::NoModifier, Qt::RightButton);
+    if (presses_.contains(int(Qt::RightButton)))
+        releasePointer(touchStartPos_, touchStartGlobal_, Qt::NoModifier, Qt::RightButton);
+}
+void MapWidget::emitPinchNotches(QPointF centroid, QPointF global, Qt::KeyboardModifiers mods) {
+    int emitted = 0;
+    auto emitNotch = [&](int direction) {
+        if (input_) {
+            if (auto p = pointerAt(centroid, global.toPoint(), mods, Qt::NoButton)) {
+                p->kind = MapPointer::Wheel;
+                p->dx = 0;
+                p->dy = qreal(direction) * 120.0f;
+                input_(*p);
+            }
+        }
+        fugue::app::androidDiagCheckpoint(QStringLiteral("[android] map pinch n=%1 dy=%2 x=%3 y=%4")
+                                              .arg(direction > 0 ? 1 : -1)
+                                              .arg(direction * 120)
+                                              .arg(qRound(centroid.x()))
+                                              .arg(qRound(centroid.y())));
+    };
+    while (pinchAccum_ >= 1.25 && emitted < 8) {
+        emitNotch(1);
+        pinchAccum_ /= 1.25;
+        ++emitted;
+    }
+    while (pinchAccum_ <= 0.8 && emitted < 8) {
+        emitNotch(-1);
+        pinchAccum_ /= 0.8;
+        ++emitted;
+    }
+    pinchAccum_ = std::clamp(pinchAccum_, 0.8 / 1.25, 1.25 * 1.25);
+}
+void MapWidget::touchEvent(QTouchEvent* event) {
+    const QEvent::Type type = event->type();
+    if (type == QEvent::TouchCancel) {
+        fugue::app::androidDiagCheckpoint(QStringLiteral("[android] map touch cancel"));
+        cancelGestures();
+        event->accept();
+        return;
+    }
+    const auto points = event->points();
+    QList<QEventPoint> active;
+    active.reserve(points.size());
+    for (const QEventPoint& pt : points)
+        if (pt.state() != QEventPoint::Released) active.append(pt);
+    std::sort(active.begin(), active.end(), [](const QEventPoint& a, const QEventPoint& b) { return a.id() < b.id(); });
+
+    auto beginPinch = [&](const QList<QEventPoint>& pair) {
+        if (touchTimer_) touchTimer_->stop();
+        if (!presses_.isEmpty()) cancelGestures();
+        resetTouchState();
+        touchMode_ = TouchMode::Pinching;
+        if (pair.size() >= 2) {
+            pinchId1_ = pair.at(0).id();
+            pinchId2_ = pair.at(1).id();
+            pinchLastDist_ = std::hypot(pair.at(0).position().x() - pair.at(1).position().x(),
+                                        pair.at(0).position().y() - pair.at(1).position().y());
+            pinchAccum_ = 1.0;
+        }
+    };
+
+    if (type == QEvent::TouchBegin) {
+        cancelGestures();  // start clean: balances any stale press and resets touch state
+        hoverInside_ = hoverArmed_ = false;
+        if (active.size() >= 2) {
+            beginPinch(active);
+        } else if (!active.isEmpty()) {
+            const QEventPoint& pt = active.first();
+            touchId_ = pt.id();
+            touchStartPos_ = touchLastPos_ = pt.position();
+            touchStartGlobal_ = touchLastGlobal_ = pt.globalPosition().toPoint();
+            touchMode_ = TouchMode::Pending;
+            if (touchTimer_) touchTimer_->start();
+        }
+        event->accept();
+        return;
+    }
+
+    if (type == QEvent::TouchEnd) {
+        if (touchMode_ == TouchMode::Pinching || touchMode_ == TouchMode::Suppressed) {
+            if (active.isEmpty())
+                resetTouchState();
+            else if (active.size() < 2 && touchMode_ == TouchMode::Pinching) {
+                touchMode_ = TouchMode::Suppressed;
+                pinchLastDist_ = 0;
+            }
+            event->accept();
+            return;
+        }
+        if (touchMode_ == TouchMode::None) {
+            event->accept();
+            return;
+        }
+        const QEventPoint* released = nullptr;
+        for (const QEventPoint& pt : points)
+            if (pt.id() == touchId_) {
+                released = &pt;
+                break;
+            }
+        bool primaryStillActive = false;
+        for (const QEventPoint& pt : active)
+            if (pt.id() == touchId_) {
+                primaryStillActive = true;
+                break;
+            }
+        if (primaryStillActive) {
+            event->accept();
+            return;
+        }
+        const QPointF endPos = released ? released->position() : touchLastPos_;
+        const QPoint endGlobal = released ? released->globalPosition().toPoint() : touchLastGlobal_;
+        const auto mods = event->modifiers();
+        if (touchTimer_) touchTimer_->stop();
+        if (touchMode_ == TouchMode::Pending) {
+            fugue::app::androidDiagCheckpoint(QStringLiteral("[android] map tap x=%1 y=%2")
+                                                  .arg(qRound(touchStartPos_.x()))
+                                                  .arg(qRound(touchStartPos_.y())));
+            pressPointer(touchStartPos_, touchStartGlobal_, mods, Qt::LeftButton);
+            if (presses_.contains(int(Qt::LeftButton)))
+                releasePointer(endPos, endGlobal, mods, Qt::LeftButton);
+        } else if (touchMode_ == TouchMode::Dragging) {
+            releasePointer(endPos, endGlobal, mods, Qt::LeftButton);
+        }
+        const bool leftover = !active.isEmpty();
+        resetTouchState();
+        if (leftover) touchMode_ = TouchMode::Suppressed;
+        event->accept();
+        return;
+    }
+
+    // TouchUpdate: a second finger starts or continues a pinch.
+    if (active.size() >= 2 && touchMode_ != TouchMode::Pinching) {
+        beginPinch(active);
+        event->accept();
+        return;
+    }
+    if (touchMode_ == TouchMode::Pinching) {
+        if (active.size() < 2) {
+            touchMode_ = active.isEmpty() ? TouchMode::None : TouchMode::Suppressed;
+            pinchLastDist_ = 0;
+            event->accept();
+            return;
+        }
+        const QEventPoint* a = nullptr;
+        const QEventPoint* b = nullptr;
+        for (const QEventPoint& pt : active) {
+            if (pt.id() == pinchId1_) a = &pt;
+            if (pt.id() == pinchId2_) b = &pt;
+        }
+        if (!a || !b) {
+            pinchId1_ = active.at(0).id();
+            pinchId2_ = active.at(1).id();
+            pinchLastDist_ = std::hypot(active.at(0).position().x() - active.at(1).position().x(),
+                                        active.at(0).position().y() - active.at(1).position().y());
+            pinchAccum_ = 1.0;
+            event->accept();
+            return;
+        }
+        const QPointF centroid = (a->position() + b->position()) / 2.0;
+        const QPointF globalCentroid = (a->globalPosition() + b->globalPosition()) / 2.0;
+        const qreal dist =
+            std::hypot(a->position().x() - b->position().x(), a->position().y() - b->position().y());
+        if (pinchLastDist_ > 0 && dist > 0) {
+            pinchAccum_ *= dist / pinchLastDist_;
+            emitPinchNotches(centroid, globalCentroid, event->modifiers());
+        }
+        pinchLastDist_ = dist;
+        event->accept();
+        return;
+    }
+    if (touchMode_ != TouchMode::Pending && touchMode_ != TouchMode::Dragging) {
+        event->accept();
+        return;
+    }
+    const QEventPoint* primary = nullptr;
+    for (const QEventPoint& pt : active)
+        if (pt.id() == touchId_) {
+            primary = &pt;
+            break;
+        }
+    if (!primary) {
+        event->accept();
+        return;
+    }
+    touchLastPos_ = primary->position();
+    touchLastGlobal_ = primary->globalPosition().toPoint();
+    const auto mods = event->modifiers();
+    if (touchMode_ == TouchMode::Pending) {
+        const qreal dx = touchLastPos_.x() - touchStartPos_.x();
+        const qreal dy = touchLastPos_.y() - touchStartPos_.y();
+        if (std::hypot(dx, dy) >= 12.0) {  // ~12 dp: Android logical pixels are density-independent
+            if (touchTimer_) touchTimer_->stop();
+            pressPointer(touchStartPos_, touchStartGlobal_, mods, Qt::LeftButton);
+            if (auto it = presses_.find(int(Qt::LeftButton)); it != presses_.end()) it->dragged = true;
+            touchMode_ = TouchMode::Dragging;
+            fugue::app::androidDiagCheckpoint(QStringLiteral("[android] map drag x=%1 y=%2")
+                                                  .arg(qRound(touchStartPos_.x()))
+                                                  .arg(qRound(touchStartPos_.y())));
+            moveGestures(touchLastPos_, touchLastGlobal_, mods, Qt::LeftButton);
+        }
+    } else {
+        moveGestures(touchLastPos_, touchLastGlobal_, mods, Qt::LeftButton);
+    }
+    event->accept();
+}
+#endif
 void MapWidget::releaseResources() {
     resourceRhi_ = nullptr;
     spriteRenderer_.reset();
