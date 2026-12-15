@@ -49,7 +49,8 @@ struct ModuleTable {
     int count = 0;
 };
 ModuleTable g_moduleTables[2];
-volatile sig_atomic_t g_activeTable = 0;
+int g_activeTable = 0;  // accessed with __atomic_* (release publish / acquire read)
+QString g_stateDir;
 
 struct UnwindState {
     uintptr_t pcs[kMaxCrashFrames];
@@ -99,7 +100,8 @@ void appendHex(char* buf, size_t& n, size_t cap, uintptr_t value) {
 }
 
 const ModuleEntry* moduleForPc(uintptr_t pc) {
-    const ModuleTable& table = g_moduleTables[int(g_activeTable)];
+    const int active = __atomic_load_n(&g_activeTable, __ATOMIC_ACQUIRE);
+    const ModuleTable& table = g_moduleTables[active];
     for (int i = 0; i < table.count; ++i) {
         const ModuleEntry& m = table.entries[i];
         if (pc >= m.start && pc < m.end) return &m;
@@ -203,14 +205,14 @@ bool tableHas(const ModuleTable& table, const char* needle) {
 }
 
 void snapshotModules(const char* reason) {
-    const int previousActive = int(g_activeTable);
+    const int previousActive = __atomic_load_n(&g_activeTable, __ATOMIC_ACQUIRE);
     const int inactive = 1 - previousActive;
     ModuleTable& table = g_moduleTables[inactive];
     table.count = 0;
     SnapshotContext ctx{&table, 0, false};
     ::dl_iterate_phdr(moduleSnapshotCallback, &ctx);
     table.count = ctx.count;  // publish count before flipping the active index
-    g_activeTable = inactive;
+    __atomic_store_n(&g_activeTable, inactive, __ATOMIC_RELEASE);
     std::fprintf(stderr,
                  "[android][tid=%ld] modules %s: count=%d prev=%d truncated=%d "
                  "libfugue=%d widgets=%d gui=%d core=%d android=%d libc++=%d platform=%d\n",
@@ -281,6 +283,35 @@ QString readTailLabeled(const QString& path, const QString& label, int maxLines)
     return QStringLiteral("===== %1 (last %2 lines) =====\n%3\n").arg(label).arg(lines.size()).arg(lines.join('\n'));
 }
 
+QString readFugueLogCrashAware(const QString& path, int maxNormalLines, int maxCrashLines) {
+    QFile f(path);
+    if (!f.open(QIODevice::ReadOnly)) return QStringLiteral("===== fugue.log (missing or unreadable) =====\n");
+    QStringList lines = QString::fromUtf8(f.readAll()).split('\n');
+    while (!lines.isEmpty() && lines.constLast().isEmpty()) lines.removeLast();
+    int crashIdx = -1;
+    for (int i = 0; i < lines.size(); ++i)
+        if (lines[i].contains(QStringLiteral("=== CRASH")) || lines[i].contains(QStringLiteral("=== TERMINATE")))
+            crashIdx = i;
+    if (crashIdx >= 0) {
+        // Always include the crash marker + frames through EOF, plus up to 120 preceding lines, capped ~maxCrashLines.
+        const int total = lines.size();
+        const int after = total - crashIdx;
+        const int cap = qMax(40, maxCrashLines);
+        const int beforeBudget = qBound(0, cap - after, 120);
+        const int start = qMax(0, crashIdx - beforeBudget);
+        const int end = qMin(total, start + cap);
+        const QStringList shown = lines.mid(start, end - start);
+        return QStringLiteral("===== fugue.log (Crash trace - marker at line %1 of %2; lines %3-%4) =====\n%5\n")
+            .arg(crashIdx + 1)
+            .arg(total)
+            .arg(start + 1)
+            .arg(end)
+            .arg(shown.join('\n'));
+    }
+    if (lines.size() > maxNormalLines) lines = lines.mid(lines.size() - maxNormalLines);
+    return QStringLiteral("===== fugue.log (last %1 lines) =====\n%2\n").arg(lines.size()).arg(lines.join('\n'));
+}
+
 }  // namespace
 
 QString androidDiagLogPath(const QString& stateDir) { return QDir(stateDir).filePath(QStringLiteral("fugue.log")); }
@@ -302,6 +333,7 @@ bool scanLastRunCrashed(const QString& logPath) {
 
 void androidDiagSetup(const QString& stateDir) {
     QDir().mkpath(stateDir);
+    g_stateDir = stateDir;
     const QString logPath = androidDiagLogPath(stateDir);
     g_previousRunCrashed = scanLastRunCrashed(logPath);  // before rotating/appending this run
     rotateLogIfNeeded(logPath);
@@ -358,17 +390,61 @@ void androidDiagSnapshotModules(const char* reason) { snapshotModules(reason); }
 
 void androidDiagDumpMaps(const char* label) {
     const char* tag = label && *label ? label : "maps";
-    std::fprintf(stderr, "\n===== /proc/self/maps (%s) =====\n", tag);
-    QFile f(QStringLiteral("/proc/self/maps"));
-    if (f.open(QIODevice::ReadOnly)) {
-        const QByteArray data = f.readAll();
-        std::fwrite(data.constData(), 1, size_t(data.size()), stderr);
-        if (!data.endsWith('\n')) std::fputc('\n', stderr);
-        std::fflush(stderr);
+    const QString mapsPath = QDir(g_stateDir).filePath(QStringLiteral("maps.log"));
+    const QString when = QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs);
+    QByteArray maps;
+    QFile in(QStringLiteral("/proc/self/maps"));
+    if (in.open(QIODevice::ReadOnly)) maps = in.readAll();
+    if (!maps.endsWith('\n')) maps.append('\n');
+    QByteArray block;
+    block += QStringLiteral("\n===== /proc/self/maps (%1) %2 =====\n")
+                 .arg(QString::fromLatin1(tag), when)
+                 .toUtf8();
+    block += maps;
+    block += QStringLiteral("===== end /proc/self/maps (%1) =====\n").arg(QString::fromLatin1(tag)).toUtf8();
+
+    const bool overwrite = std::strcmp(tag, "startup") == 0;
+    bool ok = false;
+    if (overwrite) {
+        QFile out(mapsPath);
+        if (out.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+            ok = out.write(block) == block.size();
+            out.flush();
+            out.close();
+        }
     } else {
-        std::fprintf(stderr, "(cannot read /proc/self/maps: %s)\n", std::strerror(errno));
+        constexpr qint64 kMapsLimit = 1024 * 1024;
+        QFileInfo info(mapsPath);
+        if (info.exists() && info.size() + block.size() > kMapsLimit) {
+            QFile old(mapsPath);
+            QByteArray keep;
+            if (old.open(QIODevice::ReadOnly)) {
+                if (info.size() > 512 * 1024) old.seek(info.size() - 512 * 1024);
+                keep = old.readAll();
+                old.close();
+            }
+            const int nl = keep.indexOf('\n');
+            if (nl >= 0 && nl + 1 < keep.size()) keep = keep.mid(nl + 1);
+            QFile trimmed(mapsPath);
+            if (trimmed.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+                trimmed.write("=== maps.log trimmed; kept tail ===\n");
+                trimmed.write(keep);
+                trimmed.close();
+            }
+        }
+        QFile out(mapsPath);
+        if (out.open(QIODevice::WriteOnly | QIODevice::Append)) {
+            ok = out.write(block) == block.size();
+            out.flush();
+            out.close();
+        }
     }
-    std::fprintf(stderr, "===== end /proc/self/maps (%s) =====\n", tag);
+    if (ok) {
+        std::fprintf(stderr, "[android] maps snapshot (%s) -> maps.log (%lld bytes)\n", tag,
+                     static_cast<long long>(block.size()));
+    } else {
+        std::fprintf(stderr, "[android] maps snapshot (%s) -> maps.log FAILED\n", tag);
+    }
     std::fflush(stderr);
 }
 
@@ -393,7 +469,7 @@ QString androidDiagReadTail(const QString& stateDir, int maxLines) {
     const int appLines = maxLines * 3 / 4;
     const int sessionLines = maxLines - appLines;
     QString out;
-    out += readTailLabeled(androidDiagLogPath(stateDir), QStringLiteral("fugue.log"), appLines);
+    out += readFugueLogCrashAware(androidDiagLogPath(stateDir), appLines, 600);
     out += readTailLabeled(QDir(stateDir).filePath(QStringLiteral("session.log")), QStringLiteral("session.log"),
                            sessionLines);
     return out;

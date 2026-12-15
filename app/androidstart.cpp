@@ -95,6 +95,7 @@ public:
         logsBtn_ = new QPushButton(QStringLiteral("Logs"), content);
         logsBtn_->setMinimumHeight(40);
         logsBtn_->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+        logsBtn_->setToolTip(QStringLiteral("View logs to copy and share; logs may be copied wholesale"));
         header->addWidget(logsBtn_);
         layout->addLayout(header);
 
@@ -262,7 +263,10 @@ private:
         lay->setSpacing(6);
         auto* view = new QPlainTextEdit(&dlg);
         view->setReadOnly(true);
-        view->setPlainText(androidDiagReadTail(stateDir_, 400));
+        const QString logText = androidDiagReadTail(stateDir_, 400);
+        if (logText.contains(QStringLiteral("Crash trace")))
+            dlg.setWindowTitle(QStringLiteral("Fugue logs - Crash trace"));
+        view->setPlainText(logText);
         QFont mono = QFontDatabase::systemFont(QFontDatabase::FixedFont);
         view->setFont(mono);
         lay->addWidget(view, 1);
@@ -273,6 +277,7 @@ private:
         auto* copyBtn = new QPushButton(QStringLiteral("Copy"), &dlg);
         copyBtn->setMinimumHeight(44);
         copyBtn->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+        copyBtn->setToolTip(QStringLiteral("Copy the entire shown log text; logs may be copied wholesale"));
         auto* closeBtn = new QPushButton(QStringLiteral("Close"), &dlg);
         closeBtn->setMinimumHeight(44);
         buttons->addWidget(copyBtn, 1);
