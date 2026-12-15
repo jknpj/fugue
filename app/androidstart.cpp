@@ -13,12 +13,20 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QFont>
+#include <QFrame>
+#include <QGridLayout>
+#include <QGuiApplication>
+#include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
 #include <QPointer>
 #include <QPushButton>
+#include <QScreen>
+#include <QScrollArea>
 #include <QSettings>
+#include <QSizePolicy>
 #include <QThread>
+#include <QTimer>
 #include <QVBoxLayout>
 #include <cstdio>
 #include <memory>
@@ -45,67 +53,111 @@ public:
         QDir().mkpath(stateDir_);
         setWindowTitle(QStringLiteral("Fugue"));
         setModal(true);
-        setMinimumWidth(320);
 
-        auto* layout = new QVBoxLayout(this);
-        layout->setContentsMargins(18, 18, 18, 18);
-        layout->setSpacing(10);
+        auto* outer = new QVBoxLayout(this);
+        outer->setContentsMargins(0, 0, 0, 0);
+        outer->setSpacing(0);
+        scrollArea_ = new QScrollArea(this);
+        scrollArea_->setWidgetResizable(true);
+        scrollArea_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+        scrollArea_->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+        scrollArea_->setFrameShape(QFrame::NoFrame);
+        outer->addWidget(scrollArea_);
 
-        auto* title = new QLabel(QStringLiteral("Fugue"), this);
+        auto* content = new QWidget(scrollArea_);
+        content->setAutoFillBackground(true);
+        scrollArea_->setWidget(content);
+        auto* layout = new QVBoxLayout(content);
+        layout->setContentsMargins(12, 8, 12, 8);
+        layout->setSpacing(6);
+
+        auto* header = new QHBoxLayout();
+        header->setContentsMargins(0, 0, 0, 0);
+        header->setSpacing(10);
+        auto* title = new QLabel(QStringLiteral("Fugue"), content);
         QFont titleFont = title->font();
         titleFont.setBold(true);
-        titleFont.setPointSizeF(titleFont.pointSizeF() * 1.35);
+        titleFont.setPointSizeF(titleFont.pointSizeF() * 1.2);
         title->setFont(titleFont);
-        layout->addWidget(title);
+        header->addWidget(title);
+        auto* subtitle = new QLabel(QStringLiteral("Connect to a BYOND server"), content);
+        header->addWidget(subtitle);
+        header->addStretch(1);
+        layout->addLayout(header);
 
-        auto* subtitle = new QLabel(QStringLiteral("Connect to a BYOND server"), this);
-        subtitle->setWordWrap(true);
-        layout->addWidget(subtitle);
-
-        layout->addWidget(new QLabel(QStringLiteral("Server address"), this));
-        serverEdit_ = new QLineEdit(this);
+        auto* form = new QGridLayout();
+        form->setContentsMargins(0, 0, 0, 0);
+        form->setHorizontalSpacing(8);
+        form->setVerticalSpacing(6);
+        form->setColumnStretch(1, 1);
+        serverEdit_ = new QLineEdit(content);
         serverEdit_->setPlaceholderText(QStringLiteral("host:port"));
         serverEdit_->setMinimumHeight(42);
-        layout->addWidget(serverEdit_);
-
-        layout->addWidget(new QLabel(QStringLiteral("BYOND account"), this));
-        accountEdit_ = new QLineEdit(this);
+        accountEdit_ = new QLineEdit(content);
         accountEdit_->setPlaceholderText(QStringLiteral("Your BYOND key (ckey)"));
         accountEdit_->setInputMethodHints(Qt::ImhNoAutoUppercase | Qt::ImhNoPredictiveText);
         accountEdit_->setMinimumHeight(42);
-        layout->addWidget(accountEdit_);
-
-        layout->addWidget(new QLabel(QStringLiteral("Password"), this));
-        passEdit_ = new QLineEdit(this);
+        passEdit_ = new QLineEdit(content);
         passEdit_->setEchoMode(QLineEdit::Password);
-        passEdit_->setPlaceholderText(QStringLiteral("Not saved; only sent to BYOND to sign in"));
+        passEdit_->setPlaceholderText(QStringLiteral("Not saved; sent only to BYOND"));
         passEdit_->setMinimumHeight(42);
-        layout->addWidget(passEdit_);
+        auto addRow = [&](int row, const QString& text, QWidget* field) {
+            auto* label = new QLabel(text, content);
+            label->setBuddy(field);
+            label->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+            form->addWidget(label, row, 0);
+            form->addWidget(field, row, 1);
+        };
+        addRow(0, QStringLiteral("Server address"), serverEdit_);
+        addRow(1, QStringLiteral("BYOND account"), accountEdit_);
+        addRow(2, QStringLiteral("Password"), passEdit_);
+        layout->addLayout(form);
 
         auto* note = new QLabel(
             QStringLiteral("Note: /vg/station requires a BYOND account. Guest connections may be refused or limited."),
-            this);
+            content);
         note->setWordWrap(true);
         note->setStyleSheet(QStringLiteral("color: #555555;"));
         layout->addWidget(note);
 
-        status_ = new QLabel(this);
+        status_ = new QLabel(content);
         status_->setWordWrap(true);
-        status_->setMinimumHeight(24);
+        status_->setVisible(false);  // takes layout height only when it has text
         layout->addWidget(status_);
 
-        signInBtn_ = new QPushButton(QStringLiteral("Sign in and connect"), this);
+        layout->addStretch(1);
+
+        auto* buttons = new QHBoxLayout();
+        buttons->setContentsMargins(0, 0, 0, 0);
+        buttons->setSpacing(6);
+        signInBtn_ = new QPushButton(QStringLiteral("Sign in and connect"), content);
         signInBtn_->setDefault(true);
-        signInBtn_->setMinimumHeight(46);
-        layout->addWidget(signInBtn_);
-
-        guestBtn_ = new QPushButton(QStringLiteral("Play as guest"), this);
+        signInBtn_->setMinimumHeight(44);
+        signInBtn_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+        buttons->addWidget(signInBtn_, 2);
+        guestBtn_ = new QPushButton(QStringLiteral("Play as guest"), content);
         guestBtn_->setMinimumHeight(44);
-        layout->addWidget(guestBtn_);
-
-        cancelBtn_ = new QPushButton(QStringLiteral("Cancel"), this);
+        guestBtn_->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+        buttons->addWidget(guestBtn_, 1);
+        cancelBtn_ = new QPushButton(QStringLiteral("Cancel"), content);
         cancelBtn_->setMinimumHeight(44);
-        layout->addWidget(cancelBtn_);
+        buttons->addWidget(cancelBtn_);
+        layout->addLayout(buttons);
+
+        QScreen* scr = screen();
+        if (!scr) scr = QGuiApplication::primaryScreen();
+        int maxW = 560, maxH = 340;
+        if (scr) {
+            const QRect avail = scr->availableGeometry();
+            maxW = qMax(240, avail.width() - 24);
+            maxH = qMax(180, avail.height() - 24);
+        }
+        setMinimumWidth(qMin(320, maxW));
+        setMaximumWidth(maxW);
+        setMaximumHeight(maxH);
+        const int dialogW = qMin(520, maxW);
+        const int dialogH = qMin(maxH, qMax(180, sizeHint().height()));
+        resize(dialogW, dialogH);
 
         QSettings settings(settingsPath_, QSettings::IniFormat);
         QString server = settings.value(QStringLiteral("server"), QStringLiteral("game.ss13.moe:7777")).toString();
@@ -149,9 +201,22 @@ protected:
 private:
     void clearPassword() { passEdit_->clear(); }
 
+    void revealStatus() {
+        if (!scrollArea_ || !status_) return;
+        if (QWidget* content = scrollArea_->widget()) {
+            if (QLayout* layout = content->layout()) layout->activate();
+        }
+        QTimer::singleShot(0, this, [this] {
+            if (scrollArea_ && status_ && status_->isVisibleTo(this))
+                scrollArea_->ensureWidgetVisible(status_, 0, 8);
+        });
+    }
+
     void showError(const QString& text) {
         status_->setStyleSheet(QStringLiteral("color: #b00020;"));
         status_->setText(text);
+        status_->setVisible(true);
+        revealStatus();
     }
 
     void setBusy(bool busy) {
@@ -165,6 +230,8 @@ private:
         if (busy) {
             status_->setStyleSheet(QStringLiteral("color: #333333;"));
             status_->setText(QStringLiteral("Signing in to BYOND..."));
+            status_->setVisible(true);
+            revealStatus();
         }
     }
 
@@ -264,6 +331,7 @@ private:
     QString stateDir_;
     QString settingsPath_;
     QString keyTxtPath_;
+    QScrollArea* scrollArea_ = nullptr;
     QLineEdit* serverEdit_ = nullptr;
     QLineEdit* accountEdit_ = nullptr;
     QLineEdit* passEdit_ = nullptr;
