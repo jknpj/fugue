@@ -902,9 +902,10 @@ int clientMain(int argc, char** argv) {  // called by app/launcher.cpp's main() 
 
 #ifdef Q_OS_ANDROID
     fugue::app::androidDiagCheckpoint(QStringLiteral("[android] SkinWindow: showing"));
-    // Android platform maximize sizes the top-level widget to the available screen geometry (fit-to-screen scale already
-    // accounted for the skin baseline and the reserved bottom control strip in QT_SCALE_FACTOR).
-    win.showMaximized();
+    // showMaximized() does not make the top-level QWidget fill Android's available screen; show normally and set the
+    // available geometry explicitly (also re-applied on screen/inset changes) so anchored skin panes fill the screen.
+    win.show();
+    fugue::app::androidKeepWindowFilled(&win);
 #else
     win.show();
 #endif
