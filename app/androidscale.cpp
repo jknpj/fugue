@@ -272,6 +272,15 @@ void androidKeepFullscreen(QWidget* window) {
     QObject::connect(qApp, &QGuiApplication::applicationStateChanged, window, [](Qt::ApplicationState state) {
         if (state == Qt::ApplicationActive) androidApplyFullscreen("active");
     });
+    // Settle pass: Java's FugueActivity re-applies on attach/resume/focus and at 0/300 ms; this 500 ms pass
+    // catches any bars re-shown while Qt creates/paints its surface, then re-fits the window after the
+    // fullscreen insets have settled.
+    QPointer<QWidget> guard(window);
+    QTimer::singleShot(500, window, [guard] {
+        if (!guard) return;
+        androidApplyFullscreen("settled");
+        androidFillWindow(guard, "fullscreenSettled");
+    });
 }
 
 void androidFillWindow(QWidget* window, const char* why) {
