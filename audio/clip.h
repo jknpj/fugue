@@ -44,7 +44,9 @@ std::string sniff(ByteSpan b);
 // Decode by magic bytes. nullptr on failure with `err` set. `unsupported` marks a recognised-but-refused container (MP3
 // for now; MIDI without FUGUE_MIDI or a soundfont; tracker modules without libopenmpt) or an unrecognised one, as opposed to a corrupt file of a supported
 // type. These are counted separately so unplayable sounds are reportable.
-std::shared_ptr<const Clip> decode(ByteSpan b, std::string* err = nullptr, bool* unsupported = nullptr);
+// outRate (0 = the decoder's own choice) is the output rate a SYNTHESISED clip (MIDI) should be rendered at, so the mixer
+// does not resample it again; sampled formats keep their file rate whatever it is.
+std::shared_ptr<const Clip> decode(ByteSpan b, std::string* err = nullptr, bool* unsupported = nullptr, int outRate = 0);
 
 std::shared_ptr<const Clip> decodeWav(ByteSpan b, std::string* err, bool* unsupported);
 std::shared_ptr<const Clip> decodeOgg(ByteSpan b, std::string* err);

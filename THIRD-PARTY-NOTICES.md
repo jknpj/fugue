@@ -15,18 +15,26 @@ issue.
 * Author: Sean Barrett. Licence: dual-licensed, your choice of MIT or public domain (Unlicense). The full text of both is at the end of
   `stb_vorbis.c`. Copyright (c) 2017 Sean Barrett.
 
-### TinySoundFont and TinyMidiLoader
+### TinySoundFont (MIT) and TinyMidiLoader (zlib, altered)
 
-* Files: `audio/third_party/tsf.h`, `audio/third_party/tml.h` (unmodified apart from line endings), licence text in
-  `audio/third_party/TinySoundFont-LICENSE`; compiled in `audio/midi.cpp` (MIDI playback, `FUGUE_MIDI`).
-* What: a SoundFont2/SF3 synthesizer and a Standard MIDI File parser (https://github.com/schellingb/TinySoundFont,
-  master as of 2026-12). SDL-free single-header libraries.
-* Author: Bernhard Schelling (based on SFZero by Steve Folta). Licence: MIT. Copyright (C) 2017-2023 Bernhard Schelling.
-
+* TinySoundFont: `audio/third_party/tsf.h` (unmodified apart from line endings), licence in `audio/third_party/TinySoundFont-LICENSE`.
+  A SoundFont2/SF3 synthesizer (https://github.com/schellingb/TinySoundFont, master as of 2026-12). Author: Bernhard Schelling
+  (based on SFZero by Steve Folta). Licence: **MIT**. Copyright (C) 2017-2025 Bernhard Schelling; SFZero Copyright (C) 2012
+  Steve Folta.
+* TinyMidiLoader: `audio/third_party/tml.h`, licence in `audio/third_party/TinyMidiLoader-LICENSE`. A Standard MIDI File
+  parser, v0.7, same repository. Author: Bernhard Schelling. Licence: **zlib** (not MIT). Copyright (C) 2017, 2018, 2020
+  Bernhard Schelling. **This is an ALTERED version** (zlib clause 2): the file header says so and each change is marked
+  `FUGUE PATCH`: (1) a track's 4-byte length is no longer used to allocate memory up front - upstream malloc'ed up to
+  2 GB before checking it against the input and passed an unchecked NULL to memcpy; the track is now read in 64 KiB steps
+  and an allocation failure ends the load; (2) the header check `num_tracks <= 0 && division <= 0` is `||` (a division
+  of 0 divided by zero later); (3) the tracks array allocation is checked; (4) a failed message-array realloc keeps the old
+  array instead of storing NULL. The unmodified original is at the URL above.
+* Both are compiled in `audio/midi.cpp` (MIDI playback, `FUGUE_MIDI`). Both licence texts also ship inside the Android app
+  (`assets/midi/TinySoundFont-LICENSE.txt`, `assets/midi/TinyMidiLoader-LICENSE.txt`).
 ### FluidR3 Mono GM soundfont (a subset), Android asset
 
 * Files: `packaging/android/assets/midi/fugue-gm.sf3` (shipped inside the Android app), licence and copyright text in
-  `packaging/android/assets/midi/FluidR3Mono_License.md`, the tool that made it in `packaging/android/midi/subset_soundfont.py`.
+  `packaging/android/assets/midi/FluidR3Mono_License.md` (shipped with it), the tool that made it in `packaging/android/midi/subset_soundfont.py`.
 * What: 22 presets of the General MIDI soundfont FluidR3 Mono (SF3), cut from the 14.6 MB original so the synth, which
   decodes every sample to float at load, fits in a phone's memory: GM programs 9, 13, 14, 21, 22, 32, 40, 45, 46, 48,
   49, 52, 57, 60, 65, 72, 74, 79, 98, 115 and 116 plus the standard drum kit. Nothing else was changed (samples, loops,

@@ -1,15 +1,19 @@
-// MIDI playback: Standard MIDI Files rendered by TinySoundFont (audio/third_party/tsf.h + tml.h, MIT) from a
-// General MIDI soundfont. Built when FUGUE_HAVE_MIDI is set (CMake option FUGUE_MIDI: ON on Android, OFF elsewhere);
-// otherwise decodeMidi() refuses the container as unsupported, exactly as before.
+// MIDI playback: Standard MIDI Files rendered by TinySoundFont (audio/third_party/tsf.h + tml.h) from a General MIDI
+// soundfont. Built when FUGUE_HAVE_MIDI is set (CMake option FUGUE_MIDI: ON on Android, OFF elsewhere); otherwise
+// decodeMidi() refuses the container as unsupported, exactly as before.
 //
-// - Soundfont: found through a provider the platform installs (Android copies its APK asset to app storage), asked ONCE,
-//   on the first MIDI clip, from the decoder thread: startup never pays for it. No provider, or one that fails, logs
-//   "midi: no soundfont (...)" once and every MIDI clip is then refused as unsupported (silent).
-//   The font is decoded to float once and shared by every voice (tsf_copy).
-// - Short files (<= kPreRenderMaxMs of music, which is every vg instrument note) are rendered to PCM at decode time, like
-//   a Vorbis/WAV clip: a song fires many notes a second and the mixer then only copies samples. Longer files (the
-//   4-minute Christmas lobby tune) are Streams that render on demand, one synth state per voice, and loop by rewinding
-//   to the first message.
+// - Soundfont: found through a provider the platform installs (Android copies its APK asset to app storage), asked on
+//   the first MIDI clip and never from startup. The font is decoded to float once and shared by every voice (tsf_copy).
+//   A failure is retried with a bounded backoff (kFontRetryMaxTries tries over about a minute), because the usual causes
+//   (a full disk while copying the asset, a half-written file) clear up; "no provider installed" is final at once. While
+//   it is unavailable every MIDI clip is refused as unsupported (silent) and midiFontMayRetry() says it is worth asking
+//   again, so the Player does not cache that refusal.
+// - Files of at most kMidiPreRenderMaxMs of music (every vg instrument note) are rendered to PCM at decode time, at the
+//   output rate the caller passes (no second resample in the mixer). Longer ones (the 4-minute Christmas lobby tune) are
+//   Streams that render on demand, one synth state per voice, and loop by rewinding to the first event.
+// - Hostile files: input larger than kMidiMaxFileBytes or longer than kMidiMaxMusicMs is refused; the vendored tml.h is
+//   patched against absurd track lengths and failed allocations; a Stream applies at most kMidiMaxEventsPerRead events per
+//   read and carries the rest over.
 #pragma once
 #include <functional>
 #include <memory>
@@ -18,18 +22,30 @@
 
 namespace fugue::audio {
 
-constexpr int kMidiRate = 44100;              // pre-rendered clips; a Stream renders at the mixer's own rate
-constexpr unsigned kMidiPreRenderMaxMs = 30000;  // longest file rendered to PCM (30 s ~ 10.6 MB of float stereo)
-constexpr int kMidiTailMaxMs = 4000;          // release tail rendered after the last event
+constexpr int kMidiRate = 44100;                    // default render rate when the caller does not say
+constexpr unsigned kMidiPreRenderMaxMs = 8000;      // longest file rendered to PCM (8 s = 3 MB of float stereo at 48 kHz)
+constexpr int kMidiTailMaxMs = 3000;                // release tail rendered after the last event
+constexpr size_t kMidiMaxFileBytes = size_t(8) << 20;
+constexpr unsigned kMidiMaxMusicMs = 20u * 60u * 1000u;
+constexpr int kMidiMaxEventsPerRead = 2048;
+constexpr int kFontRetryMaxTries = 6;
 
 // Returns the path of an SF2/SF3 file, or "" (with `why` set) when there is none.
 using MidiSoundfontProvider = std::function<std::string(std::string* why)>;
 void setMidiSoundfontProvider(MidiSoundfontProvider p);
 
 bool midiDecoder();  // this build plays MIDI
-std::shared_ptr<const Clip> decodeMidi(ByteSpan b, std::string* err, bool* unsupported);
+// `outRate` is the rate a pre-rendered clip is made at (0 = kMidiRate); streams render at whatever the mixer asks.
+std::shared_ptr<const Clip> decodeMidi(ByteSpan b, std::string* err, bool* unsupported, int outRate = 0);
+// Loads the soundfont now if it is not loaded (blocking; the Player calls it from its MIDI worker as soon as the first
+// MIDI resource arrives, so the load overlaps the file transfer instead of delaying the first note).
+void midiPrewarm();
+// True while the last refusal was "no soundfont (yet)" and a later attempt may succeed: do not cache it as final.
+bool midiFontMayRetry();
 
-// Forget the loaded font and the "asked already" state (tests swap fonts and providers).
+// Forget the loaded font and every piece of retry state (tests swap fonts and providers).
 void resetMidiForTests();
+// Base delay of the font retry backoff (doubles per failure, capped at 30 s); tests set 0.
+void setMidiRetryBackoffForTests(int baseMs);
 
 }  // namespace fugue::audio

@@ -6,6 +6,11 @@ if(ANDROID)
   file(GLOB app_srcs CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/*.cpp)
   list(FILTER app_srcs EXCLUDE REGEX "/(launcher|webcheck)\\.cpp$")
   qt_add_executable(fugue-android ${app_srcs})
+  # The MIDI soundfont asset's SHA-256, known at build time: androidaudio.cpp only trusts an app-storage copy that matches.
+  set(_fugue_sf ${PROJECT_SOURCE_DIR}/packaging/android/assets/midi/fugue-gm.sf3)
+  file(SHA256 ${_fugue_sf} FUGUE_MIDI_SF_SHA256)
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${_fugue_sf})
+  target_compile_definitions(fugue-android PRIVATE FUGUE_MIDI_SF_SHA256="${FUGUE_MIDI_SF_SHA256}")
   target_compile_options(fugue-android PRIVATE -fno-omit-frame-pointer)
   target_link_libraries(fugue-android PRIVATE
     fugue_shell fugue_audio fugue_net fugue_proto fugue_model fugue_skin fugue_canon fugue_account fugue_pager

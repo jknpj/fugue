@@ -7,4 +7,4 @@ Source:  https://github.com/musescore/MuseScore/blob/v2.3.2/share/sound/FluidR3M
          14,563,174 bytes, SHA-256 CFCD66D89E8386823400ECA64934B14FBEA7BF48BA1F00D21189AF1262794EC2
 Subset:  3,299,532 bytes, SHA-256 420F67267776D8BDDE94CA16EB51F69843F67794B1611528CAB6F37F6BD75650
 Licence: MIT - see FluidR3Mono_License.md in this directory (it must travel with the soundfont).
-Synth:   TinySoundFont, MIT (audio/third_party/TinySoundFont-LICENSE).
+Synth:   TinySoundFont (MIT, TinySoundFont-LICENSE.txt) and TinyMidiLoader (zlib, TinyMidiLoader-LICENSE.txt; an ALTERED version patched against hostile input, see THIRD-PARTY-NOTICES.md), both by Bernhard Schelling, both texts in this directory.

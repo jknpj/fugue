@@ -1,4 +1,7 @@
-/* TinyMidiLoader - v0.7 - Minimalistic midi parsing library - https://github.com/schellingb/TinySoundFont
+/* ALTERED VERSION (zlib licence, clause 2): this is NOT the original TinyMidiLoader. Fugue patched tml_load and
+   tml_parsemessage against hostile input; each change is marked "FUGUE PATCH" and listed in THIRD-PARTY-NOTICES.md.
+
+   TinyMidiLoader - v0.7 - Minimalistic midi parsing library - https://github.com/schellingb/TinySoundFont
                                      no warranty implied; use at your own risk
    Do this:
       #define TML_IMPLEMENTATION
@@ -301,8 +304,11 @@ static int tml_parsemessage(tml_message** f, struct tml_parser* p)
 	{
 		//start allocated memory size of message array at 64, double each time until 8192, then add 1024 entries until done
 		p->message_array_size += (!p->message_array_size ? 64 : (p->message_array_size > 4096 ? 1024 : p->message_array_size));
-		*f = (tml_message*)TML_REALLOC(*f, p->message_array_size * sizeof(tml_message));
-		if (!*f) { TML_ERROR("Out of memory"); return -1; }
+		// FUGUE PATCH: keep the old array when the realloc fails (upstream stored NULL in *f while message_count stayed > 0,
+		// and the caller then indexed through it).
+		{ tml_message* grown = (tml_message*)TML_REALLOC(*f, p->message_array_size * sizeof(tml_message));
+		  if (!grown) { p->message_array_size = p->message_count; TML_ERROR("Out of memory"); return -1; }
+		  *f = grown; }
 	}
 	evt = *f + p->message_count;
 
@@ -396,10 +402,12 @@ TMLDEF tml_message* tml_load(struct tml_stream* stream)
 	if (midi_header[12] & 0x80) { TML_ERROR("File uses unsupported SMPTE timing"); return messages; }
 	num_tracks = (int)(midi_header[10] << 8) | midi_header[11];
 	division = (int)(midi_header[12] << 8) | midi_header[13]; //division is ticks per beat (quarter-note)
-	if (num_tracks <= 0 && division <= 0) { TML_ERROR("Doesn't look like a MIDI file: invalid track or division values"); return messages; }
+	if (num_tracks <= 0 || division <= 0) { // FUGUE PATCH: was &&; division 0 divided by zero below
+		 TML_ERROR("Doesn't look like a MIDI file: invalid track or division values"); return messages; }
 
 	// Allocate temporary tracks array for parsing
 	tracks = (struct tml_track*)TML_MALLOC(sizeof(struct tml_track) * num_tracks);
+	if (!tracks) { TML_ERROR("Out of memory"); return messages; } // FUGUE PATCH: was unchecked
 	tracksEnd = &tracks[num_tracks];
 	for (t = tracks; t != tracksEnd; t++) t->Idx = t->End = t->Ticks = 0;
 
@@ -415,9 +423,31 @@ TMLDEF tml_message* tml_load(struct tml_stream* stream)
 		// Get size of track data and read into buffer (allocate bigger buffer if needed)
 		track_length = track_header[7] | (track_header[6] << 8) | (track_header[5] << 16) | (track_header[4] << 24);
 		if (track_length < 0) { TML_WARN("Invalid MTrk header"); break; }
-		if (trackbufsize < track_length) { TML_FREE(trackbuf); trackbuf = (unsigned char*)TML_MALLOC(trackbufsize = track_length); }
-		if (stream->read(stream->data, trackbuf, track_length) != track_length) { TML_WARN("Unexpected end of file"); break; }
-
+		// FUGUE PATCH: upstream malloc'ed track_length (up to 2 GB, straight from the file) before knowing the input has that
+		// many bytes, never checked the result, and read into it (a NULL buffer reached memcpy). The track is read in
+		// steps instead, so the buffer never outgrows what the stream really delivers, and an allocation failure ends
+		// the load like a truncated file does.
+		{
+			int got = 0, ok = 1;
+			while (got < track_length)
+			{
+				int want = track_length - got, grown, n;
+				if (want > 65536) want = 65536;
+				if (trackbufsize < got + want)
+				{
+					unsigned char* nb;
+					grown = got + want + (got >> 1);
+					if (grown > track_length || grown < 0) grown = track_length;
+					nb = (unsigned char*)TML_REALLOC(trackbuf, grown);
+					if (!nb) { TML_WARN("Out of memory"); ok = 0; break; }
+					trackbuf = nb; trackbufsize = grown;
+				}
+				n = stream->read(stream->data, trackbuf + got, want);
+				if (n > 0) got += n;
+				if (n != want) { ok = 0; break; }
+			}
+			if (!ok) { TML_WARN("Unexpected end of file"); break; }
+		}
 		t->Idx = p.message_count;
 		for (p.buf_end = (p.buf = trackbuf) + track_length; p.buf != p.buf_end;)
 		{

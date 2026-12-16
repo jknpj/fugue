@@ -1,8 +1,11 @@
 #include <QDir>
+#include <QDirIterator>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QtTest>
 #include <chrono>
 #include <cmath>
+#include <cstring>
 #ifdef _WIN32
 #define PSAPI_VERSION 2
 #include <windows.h>
@@ -257,6 +260,224 @@ private slots:
         (void)decode(span(cut), &err);
     }
 
+    // ---- hostile input ---------------------------------------------------------------------------------------------
+    // A ~30-byte file whose track says it is 2 GB long: upstream tml malloc'ed that before looking at the input.
+    void absurdTrackLengthsAreRefusedWithoutCrashing() {
+        NEEDS_MIDI();
+        setMidiSoundfontProvider([](std::string*) { return sf2(); });
+        for (unsigned len : {0x7ffffff0u, 0x7fffffffu, 0x40000000u, 0xffffffffu, 0x80000000u, 0x00ffffffu}) {
+            Bytes b = {'M', 'T', 'h', 'd', 0, 0, 0, 6, 0, 0, 0, 1, 0x01, 0xe0, 'M', 'T', 'r', 'k',
+                       uint8_t(len >> 24), uint8_t(len >> 16), uint8_t(len >> 8), uint8_t(len),
+                       0x00, 0x90, 0x45, 0x64, 0x83, 0x60, 0x80, 0x45, 0x00, 0x00, 0xff, 0x2f, 0x00};
+            std::string err;
+            bool unsupported = true;
+            auto c = decode(span(b), &err, &unsupported);
+            QVERIFY2(!c, qPrintable(QString::number(len, 16)));  // the track is not as long as it claims: dropped
+            QVERIFY2(!unsupported && !err.empty(), qPrintable(QString::number(len, 16)));
+        }
+    }
+    void truncatedTracksAndOddHeadersAreHandled() {
+        NEEDS_MIDI();
+        setMidiSoundfontProvider([](std::string*) { return sf2(); });
+        const Bytes note = readBytes(dataFile("note.mid"));
+        QVERIFY(note.size() > 30);
+        for (size_t cut = 0; cut <= note.size(); cut++) {  // every prefix of a valid file: never a crash
+            Bytes b(note.begin(), note.begin() + long(cut));
+            std::string err;
+            auto c = decode(span(b), &err);
+            if (cut < note.size()) QVERIFY2(!c || c->frames() > 0, qPrintable(QString::number(cut)));
+        }
+        // Division 0 (a divide by zero in upstream), SMPTE timing, a header with no tracks at all.
+        Bytes zeroDiv = note;
+        zeroDiv[12] = zeroDiv[13] = 0;
+        Bytes smpte = note;
+        smpte[12] = 0xe7;
+        Bytes noTracks = note;
+        noTracks[10] = noTracks[11] = 0;
+        for (const Bytes* b : {&zeroDiv, &smpte, &noTracks}) {
+            std::string err;
+            bool unsupported = true;
+            QVERIFY(!decode(span(*b), &err, &unsupported));
+            QVERIFY(!unsupported);
+        }
+        // Trailing junk and a lying track count (65535 tracks, one present).
+        Bytes manyTracks = note;
+        manyTracks[10] = manyTracks[11] = 0xff;
+        std::string err;
+        (void)decode(span(manyTracks), &err);
+    }
+    void oversizeAndImplausiblyLongFilesAreRefused() {
+        NEEDS_MIDI();
+        setMidiSoundfontProvider([](std::string*) { return sf2(); });
+        Bytes big(kMidiMaxFileBytes + 1, 0);
+        std::memcpy(big.data(), "MThd", 4);
+        std::string err;
+        bool unsupported = true;
+        QVERIFY(!decode(span(big), &err, &unsupported));
+        QVERIFY2(err.find("too large") != std::string::npos, err.c_str());
+        QVERIFY(!unsupported);
+        // A note over 30 minutes in (tml drops single delays above ~1M ticks, so step there): the stream would render silence for that long.
+        const Bytes late = smf({{0, {0xc0, 0}}, {0, {0x90, 69, 100}}, {900000u, {0xb0, 7, 100}}, {1800000u, {0x80, 69, 0}}});
+        QVERIFY(!decode(span(late), &err, &unsupported));
+        QVERIFY2(err.find("long") != std::string::npos, err.c_str());
+        QVERIFY(!unsupported);
+    }
+    // 6000 events on one timestamp: applied a bounded number per read, the audio keeps flowing, the song still ends.
+    void aTimestampBurstDoesNotStallAStream() {
+        NEEDS_MIDI();
+        setMidiSoundfontProvider([](std::string*) { return sf2(); });
+        std::vector<std::pair<unsigned, std::vector<uint8_t>>> ev = {{0, {0xc0, 0}}};
+        for (int i = 0; i < 6000; i++) ev.push_back({0, {uint8_t(0x90 | (i % 16 == 9 ? 0 : i % 16)), uint8_t(40 + i % 40), 90}});
+        for (int ch = 0; ch < 16; ch++) ev.push_back({480, {uint8_t(0xb0 | ch), 123, 0}});  // all notes off at 0.5 s
+        ev.push_back({10 * 960, {0x90, 69, 100}});              // a note at 10 s: the file streams (> 8 s)
+        ev.push_back({10 * 960 + 480, {0x80, 69, 0}});
+        const Bytes b = smf(ev);
+        auto c = decode(span(b));
+        QVERIFY(c && c->streamed());
+        auto s = c->open(false);
+        QVERIFY(s);
+        const int rate = 48000;
+        std::vector<float> buf(2 * 1024);
+        QElapsedTimer timer;
+        timer.start();
+        QCOMPARE(s->read(rate, 1024, buf.data()), size_t(1024));  // full block despite 6000 due events
+        QVERIFY2(timer.elapsed() < 1500, "applying the burst must not stall the first read");
+        // The rest of the file plays out and ends near 10.6 s: carried-over events do not hang or end it early.
+        size_t frames = 1024;
+        for (;;) {
+            const size_t n = s->read(rate, 1024, buf.data());
+            frames += n;
+            if (n < 1024) break;
+            QVERIFY(frames < size_t(rate) * 60);
+        }
+        const double secs = double(frames) / rate;
+        QVERIFY2(secs > 10.4 && secs < 11.5, qPrintable(QString::number(secs)));
+    }
+
+    // ---- soundfont availability --------------------------------------------------------------------------------------
+    void aTransientFontFailureIsRetriedThenGivenUp() {
+        NEEDS_MIDI();
+        setMidiRetryBackoffForTests(0);  // no waiting between tries
+        const Bytes note = readBytes(dataFile("note.mid"));
+        int asked = 0, failFirst = 2;
+        setMidiSoundfontProvider([&](std::string* why) {
+            if (++asked <= failFirst) {
+                *why = "disk full";
+                return std::string();
+            }
+            return sf2();
+        });
+        std::string err;
+        bool unsupported = false;
+        QVERIFY(!decode(span(note), &err, &unsupported));
+        QVERIFY(unsupported);
+        QVERIFY(midiFontMayRetry());  // the Player must not cache this refusal
+        QVERIFY(!decode(span(note), &err, &unsupported));
+        QVERIFY(midiFontMayRetry());
+        auto c = decode(span(note), &err, &unsupported);  // the third ask works
+        QVERIFY2(c, err.c_str());
+        QVERIFY(!midiFontMayRetry());
+        QCOMPARE(asked, 3);
+        // A font that never comes: bounded number of tries, then final.
+        resetMidiForTests();
+        setMidiRetryBackoffForTests(0);
+        int asked2 = 0;
+        setMidiSoundfontProvider([&](std::string* why) {
+            asked2++;
+            *why = "never";
+            return std::string();
+        });
+        for (int i = 0; i < kFontRetryMaxTries + 4; i++) (void)decode(span(note), &err, &unsupported);
+        QCOMPARE(asked2, kFontRetryMaxTries);
+        QVERIFY(!midiFontMayRetry());
+    }
+    void prewarmLoadsTheFontOnceAheadOfTheFirstClip() {
+        NEEDS_MIDI();
+        int asked = 0;
+        setMidiSoundfontProvider([&](std::string*) {
+            asked++;
+            return sf2();
+        });
+        midiPrewarm();
+        QCOMPARE(asked, 1);
+        const Bytes note = readBytes(dataFile("note.mid"));
+        QVERIFY(decode(span(note)));
+        QCOMPARE(asked, 1);
+    }
+    void preRenderedClipsUseTheRequestedOutputRate() {
+        NEEDS_MIDI();
+        setMidiSoundfontProvider([](std::string*) { return sf2(); });
+        const Bytes note = readBytes(dataFile("note.mid"));
+        auto c = decode(span(note), nullptr, nullptr, 48000);
+        QVERIFY(c);
+        QCOMPARE(c->rate, 48000);
+        QVERIFY(c->frames() >= size_t(0.5 * 48000) && c->frames() <= size_t(0.75 * 48000));
+        // A file past the pre-render cutoff streams instead; the cutoff is the documented constant.
+        QVERIFY(kMidiPreRenderMaxMs <= 10000);
+        QVERIFY(c->frames() * 2 * sizeof(float) < size_t(1) << 20);  // a note is well under 1 MB
+    }
+    // Calibration of kGainDb (prints, asserts nothing but sanity): with FUGUE_VG_DIR set, compares the loudness of vg's
+    // MIDI instrument notes (rendered by the shipped font at the build's gain) with its Ogg instrument notes and
+    // sound effects. Loudness = RMS in dBFS of the first 500 ms after the onset, which is what a hearer weighs in a note.
+    void calibrateGainAgainstVgOgg() {
+        NEEDS_MIDI();
+        const QByteArray vg = qgetenv("FUGUE_VG_DIR");
+        const QString font = QString::fromUtf8(FUGUE_QT_ROOT) + "/packaging/android/assets/midi/fugue-gm.sf3";
+        if (vg.isEmpty() || !QFile::exists(font)) QSKIP("set FUGUE_VG_DIR to a vgstation13 checkout");
+        setMidiSoundfontProvider([&](std::string*) { return font.toStdString(); });
+        auto rmsDb = [](const std::vector<float>& s, int ch, int rate, double* peakOut) {
+            const size_t n = std::min<size_t>(s.size() / size_t(ch), size_t(rate / 2));
+            double acc = 0, pk = 0;
+            for (size_t i = 0; i < n; i++) {
+                double m = 0;
+                for (int c = 0; c < ch; c++) m += s[i * size_t(ch) + size_t(c)];
+                m /= ch;
+                acc += m * m;
+                pk = std::max(pk, std::abs(m));
+            }
+            if (peakOut) *peakOut = 20 * std::log10(std::max(pk, 1e-9));
+            return n ? 10 * std::log10(std::max(acc / double(n), 1e-18)) : -120.0;
+        };
+        auto median = [](std::vector<double> v) {
+            if (v.empty()) return 0.0;
+            std::sort(v.begin(), v.end());
+            return v[v.size() / 2];
+        };
+        const QString root = QString::fromUtf8(vg);
+        auto group = [&](const QString& dir, const char* ext, bool recurse, int limit) {
+            std::vector<double> rms, peaks, secs;
+            QDirIterator it(root + "/" + dir, QStringList() << ext, QDir::Files,
+                            recurse ? QDirIterator::Subdirectories : QDirIterator::NoIteratorFlags);
+            int n = 0, skipped = 0;
+            while (it.hasNext() && n < limit) {
+                const Bytes b = readBytes(it.next());
+                std::string why;
+                auto c = decode(span(b), &why, nullptr, 48000);
+                if (!c || c->streamed() || c->samples.empty()) {
+                    if (skipped++ < 2) qInfo("  skipped %s: %s%s", qPrintable(it.filePath()), why.c_str(), c ? (c->streamed() ? " (streamed!)" : " (empty)") : "");
+                    continue;
+                }
+                double pk = 0;
+                rms.push_back(rmsDb(c->samples, c->channels, c->rate, &pk));
+                peaks.push_back(pk);
+                secs.push_back(double(c->frames()) / c->rate);
+                n++;
+            }
+            qInfo("%-34s n=%3d  median RMS(first 0.5 s) %6.1f dBFS   median peak %6.1f dBFS   median length %.2f s", qPrintable(dir + "/" + ext),
+                  int(rms.size()), median(rms), median(peaks), median(secs));
+            return median(rms);
+        };
+        for (const char* ins : {"accordion", "drum", "glockenspiel", "harmonica", "recorder", "saxophone", "trombone", "violin", "xylophone"})
+            group(QString("sound/instruments/") + ins, "*.mid", false, 1000);
+        const double midi = group("sound/instruments", "*.mid", true, 1000);
+        const double piano = group("sound/instruments/piano", "*.ogg", false, 1000);
+        const double guitar = group("sound/instruments/guitar", "*.ogg", false, 1000);
+        const double sfx = group("sound/effects", "*.ogg", false, 300);
+        const double items = group("sound/items", "*.ogg", false, 300);
+        qInfo("MIDI instrument notes %.1f dB vs Ogg instruments (piano %.1f, guitar %.1f) = %+.1f dB; vs sound effects %.1f / items %.1f = %+.1f dB",
+              midi, piano, guitar, midi - (piano + guitar) / 2, sfx, items, midi - (sfx + items) / 2);
+        QVERIFY(midi < 0 && piano < 0);
+    }
     // The shipped font with the programs vg plays (skipped where the font is not in the tree).
     void shippedSoundfontPlaysVgInstruments() {
         NEEDS_MIDI();

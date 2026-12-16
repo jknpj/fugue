@@ -1,5 +1,6 @@
 #include "audio/midi.h"
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -27,17 +28,32 @@ namespace fugue::audio {
 
 #if FUGUE_HAVE_MIDI
 namespace {
-constexpr float kGainDb = -4.f;   // headroom: a chord of loud voices must not clip the mix
-constexpr int kSynthVoices = 48;    // per synth instance
+// One fixed gain for every MIDI clip, pre-rendered and streamed alike, so a note is as loud next to a song as it is alone.
+// Calibrated against vg's own Ogg sounds (tests/audio_midi_test.cpp calibrateGainAgainstVgOgg, FUGUE_VG_DIR set; RMS of
+// the first 0.5 s, dBFS): at 0 dB the 563 MIDI instrument notes have a median of -20.3, vg's sound effects -20.1
+// (273 files), items -27.3, Ogg piano/guitar notes -33.8/-37.6. The loudest families already peak at -3.9 dBFS (recorder)
+// at 0 dB, and the polyphonic lobby tune at -0.7 dBFS, so there is no headroom to go higher; the quiet Ogg instruments
+// (which vg plays at the same volume) are not a target worth matching.
+constexpr float kGainDb = 0.f;constexpr int kSynthVoices = 48;  // per synth instance
 constexpr size_t kChunk = 512;    // frames per render call
+constexpr int kFontRetryMaxMs = 30000;
 
-std::mutex gProviderMu;           // guards the provider and the loaded-font state
+std::mutex gProviderMu;  // guards the provider and the font state below
 MidiSoundfontProvider gProvider;
-bool gAsked = false;
-tsf* gFont = nullptr;             // master: never rendered on, only copied
+tsf* gFont = nullptr;  // master: never rendered on, only copied
+int gFails = 0;        // failed load attempts so far
+bool gGaveUp = false;  // no provider, or kFontRetryMaxTries failures: final for the session
+int64_t gNextTryMs = 0;
+int gBackoffBaseMs = 1000;
+std::atomic<bool> gMayRetry{false};
+
+int64_t nowMs() {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch())
+        .count();
+}
 
 // tsf_copy / tsf_close bump a shared, non-atomic reference count, and voices are closed on the mixer thread while the
-// decoder thread copies, so every copy and close goes through one lock.
+// MIDI worker copies, so every copy and close goes through one lock.
 std::mutex gRefMu;
 
 struct TsfDeleter {
@@ -55,17 +71,34 @@ TsfPtr copyFont() {
     return TsfPtr(tsf_copy(gFont));
 }
 
-// Loads the font once, on the first MIDI clip. Returns false (reason in `why`) when there is none.
+// Loads the font on demand. Returns false (reason in `why`) while there is none; failures back off 1,2,4.. s (capped at
+// 30 s) and stop after kFontRetryMaxTries, so a transient fault (a full disk, a half-copied asset) is not permanent.
 bool ensureFont(std::string* why) {
     std::lock_guard<std::mutex> g(gProviderMu);
     if (gFont) return true;
-    if (gAsked) {
+    if (gGaveUp) {
         if (why) *why = "no soundfont";
         return false;
     }
-    gAsked = true;
+    if (nowMs() < gNextTryMs) {
+        if (why) *why = "no soundfont (retrying shortly)";
+        return false;
+    }
     auto fail = [&](const std::string& s) {
-        note("midi: no soundfont (" + s + ") - MIDI sounds stay silent");
+        gFails++;
+        if (!gProvider || gFails >= kFontRetryMaxTries) {
+            gGaveUp = true;
+            gMayRetry = false;
+            note("midi: no soundfont (" + s + ") - MIDI sounds stay silent" +
+                 (gProvider ? " (gave up after " + std::to_string(gFails) + " tries)" : ""));
+        } else {
+            const int64_t delay = std::min<int64_t>(int64_t(gBackoffBaseMs) << (gFails - 1), kFontRetryMaxMs);
+            gNextTryMs = nowMs() + delay;
+            gMayRetry = true;
+            note("midi: no soundfont (" + s + ") - try " + std::to_string(gFails) + "/" +
+                 std::to_string(kFontRetryMaxTries) + ", retrying in " + std::to_string(delay / 1000) + "." +
+                 std::to_string(delay % 1000 / 100) + " s");
+        }
         if (why) *why = "no soundfont (" + s + ")";
         return false;
     };
@@ -81,6 +114,8 @@ bool ensureFont(std::string* why) {
     tsf* f = tsf_load_memory(data.data(), int(data.size()));
     if (!f) return fail("not a usable soundfont: " + path);
     gFont = f;
+    gFails = 0;
+    gMayRetry = false;
     const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
     const size_t slash = path.find_last_of("/\\");
     char line[256];
@@ -90,6 +125,31 @@ bool ensureFont(std::string* why) {
     note(line);
     return true;
 }
+
+// Pre-render timing, reported at most every 5 s as a summary instead of a line per note.
+struct RenderLog {
+    std::mutex mu;
+    int count = 0;
+    double totalMs = 0, maxMs = 0;
+    int64_t lastMs = 0;
+    void add(double ms, size_t frames, int rate) {
+        std::lock_guard<std::mutex> g(mu);
+        count++;
+        totalMs += ms;
+        maxMs = std::max(maxMs, ms);
+        const int64_t t = nowMs();
+        if (lastMs == 0) lastMs = t;
+        if (t - lastMs < 5000) return;
+        char line[200];
+        std::snprintf(line, sizeof line, "midi: pre-rendered %d clips in the last %.1f s (%.0f ms total, %.0f ms longest; last %.1f s of audio)",
+                      count, double(t - lastMs) / 1000.0, totalMs, maxMs, double(frames) / rate);
+        note(line);
+        count = 0;
+        totalMs = maxMs = 0;
+        lastMs = t;
+    }
+};
+RenderLog gRenderLog;
 
 // The parsed event list, shared (read-only) by every voice playing the same file.
 struct Score {
@@ -106,15 +166,23 @@ public:
         tsf_set_max_voices(f_.get(), kSynthVoices);
     }
     // Renders up to `frames` interleaved stereo frames at `rate`. Fewer than asked = the song ended (non-looping);
-    // a looping song restarts from its first event.
+    // a looping song restarts from its first event. At most kMidiMaxEventsPerRead events are applied per call: a file
+    // with thousands of events on one timestamp is spread over the next reads (its time just slips by a few ms) instead
+    // of stalling the mixer thread in one go.
     size_t read(int rate, size_t frames, float* out, bool loop) {
         if (rate != rate_) setRate(rate);
         size_t done = 0;
+        int applied = 0;
         while (done < frames) {
             if (cur_) {
                 const uint64_t at = uint64_t(cur_->time) * uint64_t(rate_) / 1000;
                 if (at <= pos_) {
+                    if (applied >= kMidiMaxEventsPerRead) {  // over budget: keep the audio flowing, apply the rest next read
+                        done += render(out + done * 2, std::min(frames - done, kChunk));
+                        continue;
+                    }
                     apply(*cur_);
+                    applied++;
                     cur_ = cur_->next;
                     continue;
                 }
@@ -128,7 +196,8 @@ public:
                 restart();
                 continue;
             }
-            const size_t n = render(out + done * 2, size_t(std::min<int64_t>({int64_t(frames - done), tailLeft_, int64_t(kChunk)})));
+            const size_t n =
+                render(out + done * 2, size_t(std::min<int64_t>({int64_t(frames - done), tailLeft_, int64_t(kChunk)})));
             tailLeft_ -= int64_t(n);
             done += n;
         }
@@ -205,6 +274,8 @@ void refuse(std::string* err, bool* unsupported, std::string why, bool unsup) {
 }  // namespace
 
 bool midiDecoder() { return true; }
+bool midiFontMayRetry() { return gMayRetry; }
+void midiPrewarm() { (void)ensureFont(nullptr); }
 
 void setMidiSoundfontProvider(MidiSoundfontProvider p) {
     std::lock_guard<std::mutex> g(gProviderMu);
@@ -218,23 +289,48 @@ void resetMidiForTests() {
         tsf_close(gFont);
     }
     gFont = nullptr;
-    gAsked = false;
+    gFails = 0;
+    gGaveUp = false;
+    gNextTryMs = 0;
+    gBackoffBaseMs = 1000;
+    gMayRetry = false;
     gProvider = nullptr;
 }
 
-std::shared_ptr<const Clip> decodeMidi(ByteSpan b, std::string* err, bool* unsupported) {
+void setMidiRetryBackoffForTests(int baseMs) {
+    std::lock_guard<std::mutex> g(gProviderMu);
+    gBackoffBaseMs = baseMs;
+}
+
+std::shared_ptr<const Clip> decodeMidi(ByteSpan b, std::string* err, bool* unsupported, int outRate) {
     if (unsupported) *unsupported = false;
+    if (outRate <= 0) outRate = kMidiRate;
+    if (b.size() > kMidiMaxFileBytes) {
+        refuse(err, unsupported, "midi: file too large (" + std::to_string(b.size()) + " bytes)", false);
+        return nullptr;
+    }
     auto score = std::make_shared<Score>();
     score->head = tml_load_memory(b.data(), int(b.size()));
     if (!score->head) {
         refuse(err, unsupported, "midi: not a valid MIDI file", false);
         return nullptr;
     }
+    // The parser appends meta events (tempo, and the file's end-of-track marker) with timestamps of their own, and vg's
+    // instrument notes carry one 20 s after the note: it is not music, and would make a 0.5 s note render (or stream)
+    // 20 s of silence. Only channel messages sound, so cut the list after the last of them.
+    tml_message* lastSounding = nullptr;
+    for (tml_message* m = score->head; m; m = m->next)
+        if (m->type >= 0x80 && m->type < 0xf0) lastSounding = m;
+    if (lastSounding) lastSounding->next = nullptr;  // the array is freed whole by tml_free; the tail just becomes unreachable
     int channels = 0, programs = 0;
     unsigned first = 0;
     tml_get_info(score->head, &channels, &programs, &score->notes, &first, &score->lengthMs);
     if (score->notes <= 0) {
         refuse(err, unsupported, "midi: no notes", false);
+        return nullptr;
+    }
+    if (score->lengthMs > kMidiMaxMusicMs) {
+        refuse(err, unsupported, "midi: implausibly long (" + std::to_string(score->lengthMs / 1000) + " s)", false);
         return nullptr;
     }
     std::string why;
@@ -255,17 +351,18 @@ std::shared_ptr<const Clip> decodeMidi(ByteSpan b, std::string* err, bool* unsup
         };
         return c;
     }
+    const auto t0 = std::chrono::steady_clock::now();
     TsfPtr f = copyFont();
     if (!f) {
         refuse(err, unsupported, "midi: out of memory", false);
         return nullptr;
     }
     MidiPlayer p(score, std::move(f));
-    c->rate = kMidiRate;
-    const size_t cap = size_t(kMidiPreRenderMaxMs + kMidiTailMaxMs) * kMidiRate / 1000;
+    c->rate = outRate;
+    const size_t cap = size_t(kMidiPreRenderMaxMs + kMidiTailMaxMs) * size_t(outRate) / 1000;
     std::vector<float> buf(kChunk * 2);
     for (size_t total = 0; total < cap;) {
-        const size_t n = p.read(kMidiRate, kChunk, buf.data(), false);
+        const size_t n = p.read(outRate, kChunk, buf.data(), false);
         c->samples.insert(c->samples.end(), buf.begin(), buf.begin() + long(n) * 2);
         total += n;
         if (n < kChunk) break;
@@ -278,23 +375,20 @@ std::shared_ptr<const Clip> decodeMidi(ByteSpan b, std::string* err, bool* unsup
         refuse(err, unsupported, "midi: rendered silence (no instrument for its programs in the soundfont?)", false);
         return nullptr;
     }
-    // The soundfont renders a single velocity-100 note quietly (a violin note peaks near 0.12), well below the Ogg
-    // samples it plays beside. Bring a quiet pre-rendered clip up to a 0.5 peak (at most x4); loud ones stay as they are.
-    float top = 0.f;
-    for (float v : c->samples) top = std::max(top, std::abs(v));
-    if (top > 1e-4f && top < 0.5f) {
-        const float g = std::min(4.f, 0.5f / top);
-        for (float& v : c->samples) v *= g;
-    }
+    gRenderLog.add(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(),
+                   c->frames(), outRate);
     return c;
 }
 
 #else  // !FUGUE_HAVE_MIDI
 
 bool midiDecoder() { return false; }
+bool midiFontMayRetry() { return false; }
+void midiPrewarm() {}
 void setMidiSoundfontProvider(MidiSoundfontProvider) {}
 void resetMidiForTests() {}
-std::shared_ptr<const Clip> decodeMidi(ByteSpan, std::string* err, bool* unsupported) {
+void setMidiRetryBackoffForTests(int) {}
+std::shared_ptr<const Clip> decodeMidi(ByteSpan, std::string* err, bool* unsupported, int) {
     if (err) *err = "midi (built without FUGUE_MIDI)";
     if (unsupported) *unsupported = true;
     return nullptr;

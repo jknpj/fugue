@@ -51,13 +51,13 @@ std::string sniff(ByteSpan b) {
     return "";
 }
 
-std::shared_ptr<const Clip> decode(ByteSpan b, std::string* err, bool* unsupported) {
+std::shared_ptr<const Clip> decode(ByteSpan b, std::string* err, bool* unsupported, int outRate) {
     if (unsupported) *unsupported = false;
     std::string k = sniff(b);
     if (k == "ogg") return decodeOgg(b, err);
     if (k == "wav") return decodeWav(b, err, unsupported);
     if (k == "mod" || k == "s3m" || k == "xm" || k == "it") return decodeModule(b, k, err, unsupported);
-    if (k == "midi") return decodeMidi(b, err, unsupported);  // refused as unsupported when built without FUGUE_MIDI
+    if (k == "midi") return decodeMidi(b, err, unsupported, outRate);  // refused as unsupported when built without FUGUE_MIDI
     // There is no MP3 decoder in this client yet.
     fail(err, unsupported, k.empty() ? "unrecognised container (" + std::to_string(b.size()) + " bytes)" : k, true);
     return nullptr;

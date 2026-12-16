@@ -1,4 +1,5 @@
 #include "audio/player.h"
+#include "audio/midi.h"
 #include "audio/note.h"
 #include <cmath>
 #include <cstdio>
@@ -129,24 +130,45 @@ Player::Player(const std::string& spec, int rate) : rate_(rate), mix_(rate), spe
 Player::~Player() {
     quit_ = true;
     jobCv_.notify_all();
+    midiCv_.notify_all();
     if (decoder_.joinable()) decoder_.join();
+    if (midi_.joinable()) midi_.join();
     if (output_.joinable()) output_.join();
     if (sink_) sink_->close();
 }
 
+void Player::startMidiWorker() {
+    if (midiStarted_.exchange(true)) return;
+    midi_ = std::thread([this] { midiLoop(); });
+}
+
 void Player::play(const SoundMsg& s, uint32_t id, Bytes bytes, std::string name) {
+    // MThd = a MIDI file (the same check sniff() makes): it goes to the MIDI worker, which also starts loading the
+    // soundfont at once, so the load overlaps whatever else the session is doing instead of delaying the first note.
+    const bool midi = midiDecoder() && bytes.size() >= 4 && std::memcmp(bytes.data(), "MThd", 4) == 0;
+    if (midi) startMidiWorker();
     std::lock_guard<std::mutex> g(jobMu_);
-    if (jobs_.size() >= 1024) return;  // a wedged decoder must not grow this without bound
-    jobs_.push_back(Job{s, id, std::move(bytes), std::move(name), false});
-    jobCv_.notify_one();
+    std::deque<Job>& q = midi ? midiJobs_ : jobs_;
+    if (q.size() >= 1024) return;  // a wedged decoder must not grow this without bound
+    Job j{s, id, std::move(bytes), std::move(name), false};
+    j.midi = midi;
+    q.push_back(std::move(j));
+    (midi ? midiCv_ : jobCv_).notify_one();
 }
 
 void Player::stop(const SoundMsg& s) {
     std::lock_guard<std::mutex> g(jobMu_);
     jobs_.push_back(Job{s, 0, {}, {}, true});
     jobCv_.notify_one();
+    // A stop must come after the plays that came before it. MIDI plays queue on the MIDI worker, so while it has any, the
+    // stop goes down that queue too (it is idempotent: the mixer applies it twice at worst).
+    if (midiStarted_ && (!midiJobs_.empty() || midiBusy_ > 0)) {
+        Job j{s, 0, {}, {}, true};
+        j.midi = true;
+        midiJobs_.push_back(std::move(j));
+        midiCv_.notify_one();
+    }
 }
-
 bool Player::hasClip(uint32_t id) const {
     std::lock_guard<std::mutex> g(cacheMu_);
     return clips_.count(id) != 0;
@@ -169,24 +191,40 @@ Player::Stats Player::stats() const {
     return s;
 }
 
-// Decoded-clip cache. Caller holds cacheMu_. Both refusal kinds are negative-cached: retrying a MIDI every play would burn
-// CPU forever, and the counters are what make the gap reportable.
+// Decoded-clip cache, LRU (see player.h). Decoding runs OUTSIDE cacheMu_: a font load or a long Ogg must not make
+// hasClip() (called on the session thread for every play) wait. Both refusal kinds are negative-cached: retrying a file
+// every play would burn CPU forever, and the counters are what make the gap reportable. The one exception is a MIDI file
+// refused only because the soundfont is not there YET: that is retried with the next play (the font load has its own
+// bounded backoff).
 std::shared_ptr<const Clip> Player::clipFor(uint32_t id, const Bytes& b, const std::string& name, bool& refused) {
     refused = false;
-    if (auto it = clips_.find(id); it != clips_.end()) {
-        refused = !it->second;
-        return it->second;
+    {
+        std::lock_guard<std::mutex> g(cacheMu_);
+        if (auto it = clips_.find(id); it != clips_.end()) {
+            refused = !it->second.clip;
+            if (it->second.clip) order_.splice(order_.end(), order_, it->second.pos);  // touched: now the newest
+            return it->second.clip;
+        }
+        if (b.empty()) {
+            st_.evicted++;  // the caller trusted a cache entry that has since gone
+            refused = true;
+            return nullptr;
+        }
     }
-    if (b.empty()) {
-        st_.evicted++;
-        refused = true;
-        return nullptr;
-    }  // the caller trusted a cache entry that has since gone
     std::string err;
     bool unsup = false;
-    std::shared_ptr<const Clip> c = decode(ByteSpan(b.data(), b.size()), &err, &unsup);
-    clips_[id] = c;
+    std::shared_ptr<const Clip> c = decode(ByteSpan(b.data(), b.size()), &err, &unsup, rate_);
+    if (!c && unsup && midiFontMayRetry() && sniff(ByteSpan(b.data(), b.size())) == "midi") {
+        refused = true;  // soundfont not available yet: not final, not cached, not counted
+        return nullptr;
+    }
+    std::lock_guard<std::mutex> g(cacheMu_);
+    if (auto it = clips_.find(id); it != clips_.end()) {  // another worker got there first
+        refused = !it->second.clip;
+        return it->second.clip;
+    }
     if (!c) {
+        clips_[id] = Cached{nullptr, order_.end()};
         refused = true;
         if (unsup) {
             st_.undecodable++;
@@ -200,17 +238,51 @@ std::shared_ptr<const Clip> Player::clipFor(uint32_t id, const Bytes& b, const s
         return nullptr;
     }
     order_.push_back(id);
+    clips_[id] = Cached{c, std::prev(order_.end())};
     cacheBytes_ += c->samples.size() * sizeof(float) + c->sourceBytes;
     st_.byFormat[c->format]++;
     while (cacheBytes_ > kClipCacheBytes && order_.size() > 1) {
-        uint32_t old = order_.front();
+        uint32_t old = order_.front();  // the least recently used
         order_.pop_front();
         if (auto it = clips_.find(old); it != clips_.end()) {
-            if (it->second) cacheBytes_ -= it->second->samples.size() * sizeof(float) + it->second->sourceBytes;
+            if (it->second.clip)
+                cacheBytes_ -= it->second.clip->samples.size() * sizeof(float) + it->second.clip->sourceBytes;
             clips_.erase(it);
         }
     }
     return c;
+}
+
+// One job, on either worker thread.
+void Player::runJob(Job& j) {
+    if (j.stop) {
+        mix_.apply(toCmd(j.msg, nullptr, ""));
+        std::lock_guard<std::mutex> g(cacheMu_);
+        st_.stops++;
+        return;
+    }
+    bool refused = false;
+    std::shared_ptr<const Clip> c = clipFor(j.id, j.bytes, j.name, refused);
+    if (!c) return;
+    {
+        std::lock_guard<std::mutex> g(cacheMu_);
+        st_.played++;
+    }
+    // A short MIDI note that waited seconds for the soundfont (first notes of a song) is cached for next time but not
+    // played: arriving all at once, late, it would be a burst of notes from the past.
+    constexpr auto kStale = std::chrono::milliseconds(1500);
+    if (j.midi && !c->streamed() && std::chrono::steady_clock::now() - j.queued > kStale) {
+        staleDropped_++;
+        const int64_t t = std::chrono::duration_cast<std::chrono::milliseconds>(
+                              std::chrono::steady_clock::now().time_since_epoch())
+                              .count();
+        if (t - lastStaleNoteMs_ > 5000) {
+            note("midi: dropped " + std::to_string(staleDropped_) + " note(s) that waited over 1.5 s for the soundfont");
+            lastStaleNoteMs_ = t;
+        }
+        return;
+    }
+    mix_.apply(toCmd(j.msg, std::move(c), j.name));
 }
 
 void Player::decodeLoop() {
@@ -223,24 +295,28 @@ void Player::decodeLoop() {
             j = std::move(jobs_.front());
             jobs_.pop_front();
         }
-        if (j.stop) {
-            mix_.apply(toCmd(j.msg, nullptr, ""));
-            std::lock_guard<std::mutex> g(cacheMu_);
-            st_.stops++;
-            continue;
-        }
-        std::shared_ptr<const Clip> c;
-        {
-            std::lock_guard<std::mutex> g(cacheMu_);
-            bool refused = false;
-            c = clipFor(j.id, j.bytes, j.name, refused);
-            if (!c) continue;
-            st_.played++;
-        }
-        mix_.apply(toCmd(j.msg, std::move(c), j.name));
+        runJob(j);
     }
 }
 
+// MIDI worker: loads the soundfont the moment it starts (the first MIDI resource just arrived), then renders MIDI jobs.
+void Player::midiLoop() {
+    midiPrewarm();
+    for (;;) {
+        Job j;
+        {
+            std::unique_lock<std::mutex> g(jobMu_);
+            midiCv_.wait(g, [&] { return quit_ || !midiJobs_.empty(); });
+            if (quit_) return;
+            j = std::move(midiJobs_.front());
+            midiJobs_.pop_front();
+            midiBusy_++;
+        }
+        runJob(j);
+        std::lock_guard<std::mutex> g(jobMu_);
+        midiBusy_--;
+    }
+}
 // Renders in ~23 ms blocks and lets the sink pace (a pipe or device blocks once full); a sink that accepts everything at
 // once (Sink::instant) is throttled by the wall clock so a silent client does not spin a core. A failed write re-opens the sink with exponential
 // backoff (capped at 30 s) instead of going silent for the session.
