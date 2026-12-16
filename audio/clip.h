@@ -67,7 +67,8 @@ std::shared_ptr<const Clip> decodeOgg(ByteSpan b, std::string* err);
 constexpr size_t kStreamAboveBytes = size_t(8) << 20;
 #else
 constexpr size_t kStreamAboveBytes = size_t(24) << 20;
-#endif// The threshold in force (kStreamAboveBytes unless a test lowered it).
+#endif
+// The threshold in force (kStreamAboveBytes unless a test lowered it).
 size_t streamThresholdBytes();
 void setStreamThresholdForTests(size_t bytes);  // 0 restores the default
 // The largest Ogg or MP3 accepted at all (vg's biggest song is 11 MB); a hostile file is refused before anything is parsed.
