@@ -2,6 +2,7 @@
 #include "shell/macrodialog.h"
 #include "shell/mapmenu.h"
 #include "shell/mapwidget.h"
+#include "shell/popupgeometry.h"
 #include <algorithm>
 #include <cctype>
 #include <cmath>
@@ -1223,7 +1224,14 @@ void SkinWindow::closeEvent(QCloseEvent* e) {
 void SkinWindow::publishClientEnv() {
     char dpi[32];
     QScreen* scr = screen();
+#ifdef Q_OS_ANDROID
+    // Qt Android's logicalDotsPerInch is density*72 (2.4375 at density 3.25), but this client's logical pixels are
+    // already dp and browse() sizes are used as logical pixels, so vg/NanoUI must not scale them: report 1.
+    (void)scr;
+    std::snprintf(dpi, sizeof dpi, "%g", popupgeometry::kAndroidReportedDpi);
+#else
     std::snprintf(dpi, sizeof dpi, "%g", scr ? scr->logicalDotsPerInch() / 96.0 : 1.0);
+#endif
     live_->setClientEnv("dpi", dpi);
     if (QScreen* sc = screen()) {
         QRect a = sc->availableGeometry();

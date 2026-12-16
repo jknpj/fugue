@@ -170,6 +170,10 @@ private:
     QString hubPath_;
     QSet<QString> dropLogged_;
 #ifdef Q_OS_ANDROID
+    struct UserGeom {
+        int contentW = 0, contentH = 0, x = 0, y = 0;
+    };
+    QHash<QString, UserGeom> androidUser_;  // sizes/positions the user chose this session, by window id
 #endif
 #if !FUGUE_HTML_WEBENGINE
     QHash<QString, QString> openHtml_;  // HTML backend none: window -> html for HeadlessAcks::collect

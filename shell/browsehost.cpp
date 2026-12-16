@@ -21,7 +21,10 @@
 #ifdef Q_OS_ANDROID
 #include <QColor>
 #include <QFont>
+#include <QElapsedTimer>
 #include <QHideEvent>
+#include <QMouseEvent>
+#include <QScreen>
 #include <QKeyEvent>
 #include <QPointer>
 #include <cstring>
@@ -44,6 +47,8 @@ constexpr int kPopupW = 480, kPopupH = 600;  // stock DreamSeeker's default size
 constexpr int kAndroidPopupHeaderH = 44;  // logical px (dp): also the close button touch target
 constexpr int kAndroidPopupMargin = 8;    // logical px kept between the sheet and the client edges
 constexpr int kAndroidPopupClosePx = 44;
+constexpr int kAndroidPopupFooterH = 40;   // resize grip strip below the page
+constexpr int kAndroidPopupGripW = 48;    // grip touch width (the strip is 40dp tall)
 std::atomic<int> gAndroidVisibleSheets{0};  // sheets currently shown, readable from the Android UI thread
 
 static popupgeometry::Rect androidClientRect(QWidget* anchor) {
@@ -60,19 +65,14 @@ static void logAndroidPopup(const QString& line) {
 static QString androidRectStr(const popupgeometry::Rect& r) {
     return QStringLiteral("%1,%2,%3x%4").arg(r.x).arg(r.y).arg(r.w).arg(r.h);
 }
-static popupgeometry::Rect androidPhysicalRect(const popupgeometry::Rect& r, double dpr) {
-    const double d = dpr > 0.0 ? dpr : 1.0;
-    return {int(std::lround(r.x * d)), int(std::lround(r.y * d)), int(std::lround(r.w * d)),
-            int(std::lround(r.h * d))};
-}
 #endif
 
 class PopupWidget : public QWidget {
     Q_OBJECT
 public:
 #ifdef Q_OS_ANDROID
-    // Android popup sheet: a child of the SkinWindow client area (not a free top-level window), with its own header
-    // and reachable close button, clamped inside the client rect.
+    // Android popup sheet: a child of the SkinWindow client area (not a free top-level window) with a header (title,
+    // drag handle, close button), the page content, and a footer with a resize grip. Always clamped inside the client.
     PopupWidget(QWidget* anchor, Qt::WindowFlags flags);
     ~PopupWidget() override {
         if (counted_) --gAndroidVisibleSheets;
@@ -81,9 +81,13 @@ public:
     void addContent(QWidget* w);
     void setHeaderTitle(const QString& t);
     QSize contentSize() const;
-    void setInitialDeviceGeometry(int requestedDeviceW, int requestedDeviceH, bool posSet, int posDeviceX,
-                                  int posDeviceY, const popupgeometry::Rect& client, double dpr, int fallbackW,
-                                  int fallbackH, popupgeometry::Geometry* out = nullptr);
+    // Browse size=/pos= are logical px (desktop semantics); the initial presentation is the original size, fitted
+    // uniformly only when it does not fit the client.
+    void setInitialGeometry(int requestedW, int requestedH, bool posSet, int posX, int posY, int fallbackW,
+                            int fallbackH, popupgeometry::Geometry* out = nullptr);
+    // A size/pos the user chose earlier in this session for this window id.
+    void setUserGeometry(int contentW, int contentH, int x, int y);
+    void noteReopened() { opened_.restart(); }
     void setDesiredContentSize(int w, int h);
     void moveLogical(int x, int y);
     void relayout();
@@ -94,11 +98,15 @@ public:
 signals:
     void closedByPlayer();
     void placed(int x, int y);  // the frame's top-left after a show or move
+#ifdef Q_OS_ANDROID
+    void userAdjusted(int contentW, int contentH, int x, int y);  // end of a header drag or grip drag
+#endif
 protected:
 #ifdef Q_OS_ANDROID
     void hideEvent(QHideEvent* e) override;
     void keyPressEvent(QKeyEvent* e) override;
     void changeEvent(QEvent* e) override;
+    bool eventFilter(QObject* o, QEvent* e) override;
 #endif
     void closeEvent(QCloseEvent* e) override;
     void moveEvent(QMoveEvent* e) override;
@@ -109,20 +117,33 @@ private:
     QLabel* title_ = nullptr;
     QToolButton* closeButton_ = nullptr;
     QWidget* content_ = nullptr;
+    QWidget* footer_ = nullptr;
+    QLabel* grip_ = nullptr;
     QVBoxLayout* contentLayout_ = nullptr;
-    int desiredW_ = 0;
-    int desiredH_ = 0;
+    int desiredW_ = 0, desiredH_ = 0;  // the original request (logical px)
+    bool userSized_ = false;
+    int userW_ = 0, userH_ = 0;        // the user's content size
     bool posSet_ = false;
     int prefX_ = 0, prefY_ = 0;
     bool closeRequested_ = false;
     bool counted_ = false;
+    QElapsedTimer opened_;
+    // drag state
+    enum class Drag { None, Move, Resize } drag_ = Drag::None;
+    QPoint dragStartGlobal_;
+    QPoint dragStartPos_;
+    QSize dragStartContent_;
+    popupgeometry::Params params() const;
+    bool worldWritesIgnored() const;  // a user-chosen size/pos beats the page's first winsets after (re)opening
     void applyGeometry(const popupgeometry::Geometry& g, const char* why);
+    void endDrag();
 #endif
 };
 
 #ifdef Q_OS_ANDROID
 PopupWidget::PopupWidget(QWidget* anchor, Qt::WindowFlags)
     : QWidget(anchor) {
+    opened_.start();
     setObjectName("androidPopupSheet");
     setWindowFlags(Qt::Widget);  // child sheet inside SkinWindow, never a separate top-level window
     setAttribute(Qt::WA_StyledBackground, true);
@@ -140,6 +161,7 @@ PopupWidget::PopupWidget(QWidget* anchor, Qt::WindowFlags)
     QPalette hp = header_->palette();
     hp.setColor(QPalette::Window, QColor(26, 34, 46));
     header_->setPalette(hp);
+    header_->installEventFilter(this);  // drag the header to move the sheet
     auto* hl = new QHBoxLayout(header_);
     hl->setContentsMargins(8, 0, 0, 0);
     hl->setSpacing(4);
@@ -170,6 +192,29 @@ PopupWidget::PopupWidget(QWidget* anchor, Qt::WindowFlags)
     hl->addWidget(closeButton_, 0);
     connect(closeButton_, &QToolButton::clicked, this, [this] { requestCloseByPlayer(); });
 
+    footer_ = new QWidget(this);
+    footer_->setObjectName("androidPopupFooter");
+    footer_->setAttribute(Qt::WA_StyledBackground, true);
+    footer_->setAutoFillBackground(true);
+    footer_->setFixedHeight(kAndroidPopupFooterH);
+    footer_->setPalette(hp);
+    auto* fl = new QHBoxLayout(footer_);
+    fl->setContentsMargins(0, 0, 0, 0);
+    fl->addStretch(1);
+    grip_ = new QLabel(QStringLiteral("\u25E2"), footer_);  // lower-right triangle
+    grip_->setObjectName("androidPopupGrip");
+    grip_->setAlignment(Qt::AlignCenter);
+    grip_->setFixedSize(kAndroidPopupGripW, kAndroidPopupFooterH);
+    grip_->setToolTip(QStringLiteral("Drag to resize"));
+    QFont gf = grip_->font();
+    gf.setPixelSize(22);
+    grip_->setFont(gf);
+    QPalette gp = grip_->palette();
+    gp.setColor(QPalette::WindowText, QColor(190, 205, 225));
+    grip_->setPalette(gp);
+    grip_->installEventFilter(this);  // drag the grip to resize the sheet
+    fl->addWidget(grip_, 0);
+
     auto* v = new QVBoxLayout(this);
     v->setContentsMargins(0, 0, 0, 0);
     v->setSpacing(0);
@@ -180,6 +225,7 @@ PopupWidget::PopupWidget(QWidget* anchor, Qt::WindowFlags)
     contentLayout_->setContentsMargins(0, 0, 0, 0);
     contentLayout_->setSpacing(0);
     v->addWidget(content_, 1);
+    v->addWidget(footer_, 0);
 }
 void PopupWidget::addContent(QWidget* w) {
     if (w && contentLayout_) contentLayout_->addWidget(w);
@@ -187,37 +233,63 @@ void PopupWidget::addContent(QWidget* w) {
 void PopupWidget::setHeaderTitle(const QString& t) {
     if (title_) title_->setText(t.isEmpty() ? QStringLiteral(" ") : t);
 }
-QSize PopupWidget::contentSize() const { return QSize(width(), std::max(0, height() - kAndroidPopupHeaderH)); }
-void PopupWidget::setInitialDeviceGeometry(int requestedDeviceW, int requestedDeviceH, bool posSet, int posDeviceX,
-                                           int posDeviceY, const popupgeometry::Rect& client, double dpr,
-                                           int fallbackW, int fallbackH, popupgeometry::Geometry* out) {
+QSize PopupWidget::contentSize() const {
+    return QSize(width(), std::max(0, height() - kAndroidPopupHeaderH - kAndroidPopupFooterH));
+}
+popupgeometry::Params PopupWidget::params() const {
+    popupgeometry::Params p;
+    p.client = androidClientRect(parentWidget());
+    p.header = kAndroidPopupHeaderH;
+    p.footer = kAndroidPopupFooterH;
+    p.margin = kAndroidPopupMargin;
+    return p;
+}
+bool PopupWidget::worldWritesIgnored() const { return userSized_ && opened_.isValid() && opened_.elapsed() < 4000; }
+void PopupWidget::setInitialGeometry(int requestedW, int requestedH, bool posSet, int posX, int posY, int fallbackW,
+                                     int fallbackH, popupgeometry::Geometry* out) {
     popupgeometry::Request req;
-    req.requestedDeviceW = requestedDeviceW;
-    req.requestedDeviceH = requestedDeviceH;
-    req.fallbackLogicalW = fallbackW;
-    req.fallbackLogicalH = fallbackH;
+    req.requestedW = requestedW;
+    req.requestedH = requestedH;
+    req.fallbackW = fallbackW;
+    req.fallbackH = fallbackH;
     req.posSet = posSet;
-    req.posDeviceX = posDeviceX;
-    req.posDeviceY = posDeviceY;
-    req.client = client;
-    req.dpr = dpr > 0.0 ? dpr : 1.0;
-    req.headerHeight = kAndroidPopupHeaderH;
-    req.margin = kAndroidPopupMargin;
+    req.posX = posX;
+    req.posY = posY;
+    req.params = params();
     const popupgeometry::Geometry g = popupgeometry::compute(req);
     desiredW_ = g.desiredContentW;
     desiredH_ = g.desiredContentH;
     posSet_ = posSet;
-    prefX_ = g.sheet.x;
-    prefY_ = g.sheet.y;
+    prefX_ = posX;
+    prefY_ = posY;
     applyGeometry(g, "open");
     if (out) *out = g;
 }
+void PopupWidget::setUserGeometry(int contentW, int contentH, int x, int y) {
+    userSized_ = true;
+    userW_ = contentW;
+    userH_ = contentH;
+    posSet_ = true;
+    prefX_ = x;
+    prefY_ = y;
+    opened_.restart();
+    relayout();
+}
 void PopupWidget::setDesiredContentSize(int w, int h) {
+    if (worldWritesIgnored()) {
+        logAndroidPopup(QStringLiteral("popup size write %1x%2 ignored: user-chosen size kept (name=%3)")
+                            .arg(w)
+                            .arg(h)
+                            .arg(property("fugueControl").toString()));
+        return;
+    }
     desiredW_ = std::max(1, w);
     desiredH_ = std::max(1, h);
+    userSized_ = false;  // a later writer than the user's drag: the world's size wins
     relayout();
 }
 void PopupWidget::moveLogical(int x, int y) {
+    if (userSized_ && opened_.isValid() && opened_.elapsed() < 4000) return;
     posSet_ = true;
     prefX_ = x;
     prefY_ = y;
@@ -225,42 +297,43 @@ void PopupWidget::moveLogical(int x, int y) {
 }
 void PopupWidget::applyGeometry(const popupgeometry::Geometry& g, const char* why) {
     const QRect target(g.sheet.x, g.sheet.y, g.sheet.w, g.sheet.h);
+    const bool quiet = why && std::strcmp(why, "drag") == 0;
     if (geometry() == target) return;
     setGeometry(target);
-    if (QWidget* anchor = parentWidget(); anchor && why && std::strcmp(why, "relayout") == 0) {
-        double dpr = anchor->devicePixelRatioF();
-        if (!(dpr > 0.0)) dpr = 1.0;
-        const auto client = androidClientRect(anchor);
-        const QString line =
-            QStringLiteral("popup geometry name=%1 why=%2 desiredLogical=%3x%4 dpr=%5 sheetLogical=%6 "
-                           "contentLogical=%7 clientLogical=%8 sheetPhys=%9")
-                .arg(property("fugueControl").toString())
-                .arg(QString::fromLatin1(why))
-                .arg(g.desiredContentW)
-                .arg(g.desiredContentH)
-                .arg(dpr, 0, 'f', 3)
-                .arg(androidRectStr(g.sheet))
-                .arg(androidRectStr(g.content))
-                .arg(androidRectStr(client))
-                .arg(androidRectStr(androidPhysicalRect(g.sheet, dpr)));
-        logAndroidPopup(line);
-    }
-}
-void PopupWidget::relayout() {
+    if (quiet) return;
     QWidget* anchor = parentWidget();
     if (!anchor) return;
     double dpr = anchor->devicePixelRatioF();
     if (!(dpr > 0.0)) dpr = 1.0;
-    const auto client = androidClientRect(anchor);
-    const int w = desiredW_ > 0 ? desiredW_ : kPopupW;
-    const int h = desiredH_ > 0 ? desiredH_ : kPopupH;
-    const popupgeometry::Geometry g = popupgeometry::computeLogical(
-        w, h, posSet_, prefX_, prefY_, client, kAndroidPopupHeaderH, kAndroidPopupMargin);
-    if (posSet_) {
-        prefX_ = g.sheet.x;
-        prefY_ = g.sheet.y;
-    }
-    applyGeometry(g, "relayout");
+    QScreen* scr = anchor->screen();
+    const QString line =
+        QStringLiteral("popup geometry name=%1 why=%2 requestedLogical=%3x%4 userSized=%5 qtDpr=%6 "
+                       "qtLogicalDpi/96=%7 reportedDpi=%8 sheet=%9 content=%10 client=%11")
+            .arg(property("fugueControl").toString())
+            .arg(QString::fromLatin1(why))
+            .arg(g.desiredContentW)
+            .arg(g.desiredContentH)
+            .arg(userSized_ ? 1 : 0)
+            .arg(dpr, 0, 'f', 3)
+            .arg(scr ? scr->logicalDotsPerInch() / 96.0 : 0.0, 0, 'f', 3)
+            .arg(popupgeometry::kAndroidReportedDpi, 0, 'f', 1)
+            .arg(androidRectStr(g.sheet))
+            .arg(androidRectStr(g.content))
+            .arg(androidRectStr(androidClientRect(anchor)));
+    logAndroidPopup(line);
+}
+void PopupWidget::relayout() {
+    if (!parentWidget()) return;
+    const popupgeometry::Params p = params();
+    popupgeometry::Size content;
+    if (userSized_)
+        content = popupgeometry::clampUser(userW_, userH_, p);
+    else
+        content = popupgeometry::fitOriginal(desiredW_ > 0 ? desiredW_ : kPopupW, desiredH_ > 0 ? desiredH_ : kPopupH, p);
+    popupgeometry::Geometry g = popupgeometry::place(content, posSet_, prefX_, prefY_, p);
+    g.desiredContentW = desiredW_ > 0 ? desiredW_ : kPopupW;
+    g.desiredContentH = desiredH_ > 0 ? desiredH_ : kPopupH;
+    applyGeometry(g, drag_ == Drag::None ? "relayout" : "drag");
 }
 bool PopupWidget::requestCloseByPlayer() {
     if (closeRequested_) return false;
@@ -268,8 +341,70 @@ bool PopupWidget::requestCloseByPlayer() {
     emit closedByPlayer();
     return true;
 }
+bool PopupWidget::eventFilter(QObject* o, QEvent* e) {
+    const bool onHeader = o == header_, onGrip = o == grip_;
+    if (!onHeader && !onGrip) return QWidget::eventFilter(o, e);
+    auto* m = dynamic_cast<QMouseEvent*>(e);
+    if (!m) return QWidget::eventFilter(o, e);
+    const QPoint g = m->globalPosition().toPoint();
+    if (e->type() == QEvent::MouseButtonPress && m->button() == Qt::LeftButton) {
+        drag_ = onGrip ? Drag::Resize : Drag::Move;
+        dragStartGlobal_ = g;
+        dragStartPos_ = pos();
+        dragStartContent_ = contentSize();
+        // From now on the sheet is where the user put it.
+        posSet_ = true;
+        prefX_ = x();
+        prefY_ = y();
+        return true;
+    }
+    if (drag_ == Drag::None) return QWidget::eventFilter(o, e);
+    if (e->type() == QEvent::MouseMove) {
+        const QPoint d = g - dragStartGlobal_;
+        const popupgeometry::Params p = params();
+        if (drag_ == Drag::Move) {
+            const popupgeometry::Rect r = popupgeometry::moveSheet(dragStartPos_.x() + d.x(), dragStartPos_.y() + d.y(),
+                                                                   width(), height(), p);
+            prefX_ = r.x;
+            prefY_ = r.y;
+        } else {
+            const popupgeometry::Size s = popupgeometry::clampUserResize(
+                x(), y(), dragStartContent_.width() + d.x(), dragStartContent_.height() + d.y(), p);
+            userSized_ = true;
+            userW_ = s.w;
+            userH_ = s.h;
+        }
+        relayout();
+        return true;
+    }
+    if (e->type() == QEvent::MouseButtonRelease && m->button() == Qt::LeftButton) {
+        endDrag();
+        return true;
+    }
+    return QWidget::eventFilter(o, e);
+}
+void PopupWidget::endDrag() {
+    const Drag was = drag_;
+    drag_ = Drag::None;
+    if (was == Drag::None) return;
+    relayout();  // settle (and log) once
+    const QSize c = contentSize();
+    prefX_ = x();
+    prefY_ = y();
+    logAndroidPopup(QStringLiteral("popup user %1 name=%2 content=%3x%4 pos=%5,%6")
+                        .arg(was == Drag::Move ? "move" : "resize", property("fugueControl").toString())
+                        .arg(c.width())
+                        .arg(c.height())
+                        .arg(x())
+                        .arg(y()));
+    if (was == Drag::Resize) {
+        userSized_ = true;
+        userW_ = c.width();
+        userH_ = c.height();
+    }
+    emit userAdjusted(userSized_ ? userW_ : c.width(), userSized_ ? userH_ : c.height(), x(), y());
+}
 #endif
-
 void PopupWidget::closeEvent(QCloseEvent* e) {
 #ifdef Q_OS_ANDROID
     if (!closeRequested_) {
@@ -594,15 +729,10 @@ void BrowseHost::open(const QString& name0, const QString& params, const QString
         e.file = file;
         e.worldTitleWrite = e.worldVisibilityWrite = skinRevision;
         origin_->setPage(file, html);
-        if (p.w > 0 && p.h > 0) {
 #ifdef Q_OS_ANDROID
-            // browse() size= is device px; applyPopupProps takes logical.
-            const qreal d = e.popup->devicePixelRatioF() > 0.0 ? e.popup->devicePixelRatioF() : 1.0;
-            applyPopupProps(e, "size", QString("%1x%2").arg(qRound(p.w / d)).arg(qRound(p.h / d)));
-#else
-            applyPopupProps(e, "size", QString("%1x%2").arg(p.w).arg(p.h));
+        static_cast<PopupWidget*>(e.popup)->noteReopened();  // a user-chosen size survives this re-browse
 #endif
-        }
+        if (p.w > 0 && p.h > 0) applyPopupProps(e, "size", QString("%1x%2").arg(p.w).arg(p.h));  // logical, as desktop
         e.pane->openFile(file);
         e.popup->show();
         e.popup->raise();
@@ -629,27 +759,34 @@ void BrowseHost::open(const QString& name0, const QString& params, const QString
     w->addContent(s.pane);
     s.popup = w;
     {
-        // Device-px size=/pos= -> logical exactly once, clamped inside the skin client (shell/popupgeometry.h).
-        double dpr = anchor_->devicePixelRatioF();
-        if (!(dpr > 0.0)) dpr = 1.0;
+        // browse() size=/pos= are logical px, as on desktop (w->resize(W,H)); no DPR division. The client `dpi` Android
+        // reports is 1, so vg/NanoUI do not pre-multiply them. Fitted uniformly only when it does not fit.
         popupgeometry::Geometry g;
-        w->setInitialDeviceGeometry(p.w, p.h, p.posSet, p.x, p.y, androidClientRect(anchor_), dpr, kPopupW, kPopupH, &g);
-        logAndroidPopup(QStringLiteral("popup geometry name=%1 why=open requestedDevice=%2x%3 pos=%4 dpr=%5 "
-                                       "desiredLogical=%6x%7 sheetLogical=%8 contentLogical=%9 clientLogical=%10 "
-                                       "titlebar=%11")
+        w->setInitialGeometry(p.w, p.h, p.posSet, p.x, p.y, kPopupW, kPopupH, &g);
+        if (auto u = androidUser_.constFind(name); u != androidUser_.constEnd())
+            w->setUserGeometry(u->contentW, u->contentH, u->x, u->y);  // this session's size/pos for this window id
+        double dpr = anchor_->devicePixelRatioF();
+        QScreen* scr = anchor_->screen();
+        logAndroidPopup(QStringLiteral("popup geometry name=%1 why=open requested=%2x%3 pos=%4 qtDpr=%5 "
+                                       "qtLogicalDpi/96=%6 reportedDpi=%7 remembered=%8 sheet=%9 content=%10 client=%11 "
+                                       "titlebar=%12")
                             .arg(name)
                             .arg(p.w)
                             .arg(p.h)
                             .arg(p.posSet ? QStringLiteral("%1,%2").arg(p.x).arg(p.y) : QStringLiteral("unset"))
                             .arg(dpr, 0, 'f', 3)
-                            .arg(g.desiredContentW)
-                            .arg(g.desiredContentH)
+                            .arg(scr ? scr->logicalDotsPerInch() / 96.0 : 0.0, 0, 'f', 3)
+                            .arg(popupgeometry::kAndroidReportedDpi, 0, 'f', 1)
+                            .arg(androidUser_.contains(name) ? 1 : 0)
                             .arg(androidRectStr(g.sheet))
                             .arg(androidRectStr(g.content))
                             .arg(androidRectStr(androidClientRect(anchor_)))
                             .arg(p.hasTitlebar()));
-        W = g.sheet.w;
-        H = g.sheet.h;
+        connect(w, &PopupWidget::userAdjusted, this, [this, name](int cw, int ch, int x, int y) {
+            androidUser_[name] = UserGeom{cw, ch, x, y};
+        });
+        W = w->width();
+        H = w->height();
     }
 #else
     auto* lay = new QVBoxLayout(w);
