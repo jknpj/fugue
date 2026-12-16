@@ -2,6 +2,7 @@ package io.github.toomykins.fugue;
 
 import android.app.Activity;
 import android.content.Context;
+import android.view.DisplayCutout;
 import android.graphics.Insets;
 import android.graphics.Rect;
 import android.os.Build;
@@ -22,13 +23,15 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
 /**
- * Android-only startup metrics for Fugue's fit-to-screen scaling, called before QApplication from native code.
+ * Android-only startup metrics for Fugue's native-density fullscreen layout, called before QApplication from native code.
  *
- * Returns "usableW,usableH,fullW,fullH,density,insetL,insetT,insetR,insetB,contentW,contentH,path" in physical pixels
- * (density as a float). API 30+ uses WindowManager WindowMetrics/WindowInsets (system bars + display cutout) and
- * prefers a laid-out Activity content view when available; older APIs or failures fall back to DisplayMetrics minus
- * status/navigation bar resource dimensions. The Activity is found through Qt's own QtNative.activity() (reflection,
- * app class, allowed) with an Application-context fallback, so no Qt platform globals are needed before QApplication.
+ * In fullscreen the status/navigation bars are hidden and the game fits the full display minus the display cutout only.
+ * Returns:
+ *   usableW,usableH,fullW,fullH,density,cutL,cutT,cutR,cutB,contentW,contentH,path,sysL,sysT,sysR,sysB
+ * (physical pixels; density as float). API 30+ uses WindowManager WindowMetrics + WindowInsets: usable = bounds minus
+ * displayCutout insets only (system bar insets are logged separately and not subtracted). API 28-29 uses DisplayMetrics
+ * full display minus DisplayCutout safe insets from the decor root window insets when available. The Activity is found
+ * through Qt's own QtNative.activity() (reflection, app class, allowed) with ActivityThread/Application fallbacks.
  */
 public final class FugueAndroidMetrics {
     private FugueAndroidMetrics() {}
@@ -78,7 +81,8 @@ public final class FugueAndroidMetrics {
         }
     }
 
-    private static Activity findQtActivity() {
+    /** Package-private so FugueAndroidFullscreen uses the same QtActivity lookup. */
+    static Activity findQtActivity() {
         try {
             Class<?> qtNative = Class.forName("org.qtproject.qt.android.QtNative");
             Method activity = qtNative.getDeclaredMethod("activity");
@@ -118,7 +122,8 @@ public final class FugueAndroidMetrics {
         int fullH = dm.heightPixels > 0 ? dm.heightPixels : 0;
         int usableW = fullW;
         int usableH = fullH;
-        int insetL = 0, insetT = 0, insetR = 0, insetB = 0;
+        int cutL = 0, cutT = 0, cutR = 0, cutB = 0;
+        int sysL = 0, sysT = 0, sysR = 0, sysB = 0;
         int contentW = 0, contentH = 0;
         String path = "displaymetrics";
 
@@ -145,15 +150,19 @@ public final class FugueAndroidMetrics {
                         WindowInsets wi = metrics.getWindowInsets();
                         if (bounds.width() > 0 && bounds.height() > 0) {
                             if (wi != null) {
-                                Insets bars = wi.getInsets(WindowInsets.Type.systemBars()
-                                        | WindowInsets.Type.displayCutout());
-                                insetL = bars.left;
-                                insetT = bars.top;
-                                insetR = bars.right;
-                                insetB = bars.bottom;
+                                Insets cut = wi.getInsets(WindowInsets.Type.displayCutout());
+                                Insets sys = wi.getInsets(WindowInsets.Type.systemBars());
+                                cutL = cut.left;
+                                cutT = cut.top;
+                                cutR = cut.right;
+                                cutB = cut.bottom;
+                                sysL = sys.left;
+                                sysT = sys.top;
+                                sysR = sys.right;
+                                sysB = sys.bottom;
                             }
-                            int uw = bounds.width() - insetL - insetR;
-                            int uh = bounds.height() - insetT - insetB;
+                            int uw = bounds.width() - cutL - cutR;
+                            int uh = bounds.height() - cutT - cutB;
                             if (uw > 0 && uh > 0) {
                                 usableW = uw;
                                 usableH = uh;
@@ -163,26 +172,42 @@ public final class FugueAndroidMetrics {
                 }
             } catch (Throwable ignored) {
             }
+        } else if (ctx instanceof Activity) {
+            // API 28-29: fullscreen hides system bars; reserve only the display cutout safe insets when present.
+            try {
+                Activity activity = (Activity) ctx;
+                Window window = activity.getWindow();
+                View decor = window != null ? window.getDecorView() : null;
+                WindowInsets wi = decor != null ? decor.getRootWindowInsets() : null;
+                DisplayCutout cut = wi != null ? wi.getDisplayCutout() : null;
+                if (cut != null) {
+                    cutL = cut.getSafeInsetLeft();
+                    cutT = cut.getSafeInsetTop();
+                    cutR = cut.getSafeInsetRight();
+                    cutB = cut.getSafeInsetBottom();
+                    int uw = fullW - cutL - cutR;
+                    int uh = fullH - cutT - cutB;
+                    if (uw > 0 && uh > 0) {
+                        usableW = uw;
+                        usableH = uh;
+                        path = "legacy-cutout";
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
         }
 
-        // A laid-out Activity content view is the most accurate available content area (it also excludes an action/title
-        // bar if a theme still has one). Only trust it when it is smaller than the WindowMetrics-derived area: an
-        // edge-to-edge layout can include system bars and must not make the fit larger.
         if (ctx instanceof Activity) {
             try {
                 Activity activity = (Activity) ctx;
+                // Log the laid-out content view size for diagnostics only: fullscreen metrics must not shrink back to a
+                // pre-fullscreen content size.
                 View content = activity.findViewById(android.R.id.content);
-                if (content != null && content.getWidth() > 0 && content.getHeight() > 0) {
+                if (content != null) {
                     contentW = content.getWidth();
                     contentH = content.getHeight();
-                    if (contentW <= fullW && contentH <= fullH && contentW <= usableW && contentH <= usableH) {
-                        usableW = contentW;
-                        usableH = contentH;
-                        path = path + "+content";
-                    }
                 }
-                if (!path.contains("+content") && (path.equals("displaymetrics") || path.startsWith("windowmetrics"))) {
-                    // If an action bar is still present despite the manifest theme, reserve its height conservatively.
+                if (!path.contains("+actionbar")) {
                     try {
                         boolean hasActionBar = false;
                         android.app.ActionBar ab = activity.getActionBar();
@@ -214,33 +239,8 @@ public final class FugueAndroidMetrics {
             }
         }
 
-        // API < 30 or WindowMetrics unavailable: subtract the platform status/navigation bar resource sizes.
-        if (path.equals("displaymetrics") && fullW > 0 && fullH > 0) {
-            int status = dimensionPx(ctx, "status_bar_height");
-            int nav = dimensionPx(ctx, "navigation_bar_height");
-            if (status > 0 && status < usableH) {
-                insetT = status;
-                usableH -= status;
-                path = "displaymetrics-est";
-            }
-            if (nav > 0 && nav < usableH) {
-                insetB = nav;
-                usableH -= nav;
-                path = "displaymetrics-est";
-            }
-        }
-
-        return String.format(Locale.US, "%d,%d,%d,%d,%.4f,%d,%d,%d,%d,%d,%d,%s",
-                usableW, usableH, fullW, fullH, density, insetL, insetT, insetR, insetB,
-                contentW, contentH, path);
-    }
-
-    private static int dimensionPx(Context ctx, String name) {
-        try {
-            int id = ctx.getResources().getIdentifier(name, "dimen", "android");
-            if (id != 0) return ctx.getResources().getDimensionPixelSize(id);
-        } catch (Throwable ignored) {
-        }
-        return 0;
+        return String.format(Locale.US, "%d,%d,%d,%d,%.4f,%d,%d,%d,%d,%d,%d,%s,%d,%d,%d,%d",
+                usableW, usableH, fullW, fullH, density, cutL, cutT, cutR, cutB,
+                contentW, contentH, path, sysL, sysT, sysR, sysB);
     }
 }

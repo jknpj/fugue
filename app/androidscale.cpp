@@ -1,4 +1,4 @@
-// Android-only: inset-aware usable-window metrics before QApplication, native-density policy, and explicit window fill.
+// Android-only: fullscreen-aware window metrics before QApplication, native-density policy, immersive fullscreen and explicit window fill.
 // See app/androidscale.h.
 #include "app/androidscale.h"
 
@@ -16,7 +16,6 @@
 #include <algorithm>
 #include <cmath>
 #include "app/androiddiag.h"
-#include "shell/androidcontrols.h"
 
 namespace fugue::app {
 namespace {
@@ -25,7 +24,8 @@ struct FitState {
     bool measured = false;
     int usablePxW = 0, usablePxH = 0;  // oriented landscape: longest/shortest side
     int fullPxW = 0, fullPxH = 0;
-    int insetL = 0, insetT = 0, insetR = 0, insetB = 0;
+    int cutL = 0, cutT = 0, cutR = 0, cutB = 0;
+    int sysL = 0, sysT = 0, sysR = 0, sysB = 0;
     int contentW = 0, contentH = 0;
     double density = 0.0;
     double logicalW = 0.0, logicalH = 0.0;  // usable dp (longest/shortest side)
@@ -39,7 +39,8 @@ struct AndroidMetrics {
     int usableW = 0, usableH = 0;
     int fullW = 0, fullH = 0;
     double density = 0.0;
-    int insetL = 0, insetT = 0, insetR = 0, insetB = 0;
+    int cutL = 0, cutT = 0, cutR = 0, cutB = 0;
+    int sysL = 0, sysT = 0, sysR = 0, sysB = 0;
     int contentW = 0, contentH = 0;
     QString path;
 };
@@ -60,13 +61,19 @@ AndroidMetrics readAndroidMetrics() {
             m.fullW = parts.at(2).toInt();
             m.fullH = parts.at(3).toInt();
             m.density = parts.at(4).toDouble();
-            m.insetL = parts.at(5).toInt();
-            m.insetT = parts.at(6).toInt();
-            m.insetR = parts.at(7).toInt();
-            m.insetB = parts.at(8).toInt();
+            m.cutL = parts.at(5).toInt();
+            m.cutT = parts.at(6).toInt();
+            m.cutR = parts.at(7).toInt();
+            m.cutB = parts.at(8).toInt();
             m.contentW = parts.at(9).toInt();
             m.contentH = parts.at(10).toInt();
             m.path = parts.at(11);
+            if (parts.size() >= 16) {
+                m.sysL = parts.at(12).toInt();
+                m.sysT = parts.at(13).toInt();
+                m.sysR = parts.at(14).toInt();
+                m.sysB = parts.at(15).toInt();
+            }
             if (m.usableW > 0 && m.usableH > 0 && m.density > 0.0 && m.fullW > 0 && m.fullH > 0) return m;
         }
     }
@@ -124,10 +131,14 @@ void androidApplyFitScale() {
     g_fit.usablePxH = usableH;
     g_fit.fullPxW = fullW;
     g_fit.fullPxH = fullH;
-    g_fit.insetL = m.insetL;
-    g_fit.insetT = m.insetT;
-    g_fit.insetR = m.insetR;
-    g_fit.insetB = m.insetB;
+    g_fit.cutL = m.cutL;
+    g_fit.cutT = m.cutT;
+    g_fit.cutR = m.cutR;
+    g_fit.cutB = m.cutB;
+    g_fit.sysL = m.sysL;
+    g_fit.sysT = m.sysT;
+    g_fit.sysR = m.sysR;
+    g_fit.sysB = m.sysB;
     g_fit.contentW = m.contentW;
     g_fit.contentH = m.contentH;
     g_fit.density = m.density;
@@ -138,31 +149,36 @@ void androidApplyFitScale() {
     g_fit.fit = fit;
     g_fit.path = m.path;
 
-    // Do not set QT_SCALE_FACTOR: on Android the window fills the available screen and the world skin's anchors adapt
-    // to 794x319 dp at native density. Downscaling for height made all skin text tiny and left the desk-sized window
-    // in the corner. Leave the environment untouched so Qt uses native logical density (factor 1.0).
+    // Do not set QT_SCALE_FACTOR: on Android the window fills the fullscreen display and the world skin's anchors
+    // adapt at native density. Downscaling for height made all skin text tiny and left the desk-sized window in the
+    // corner. Leave the environment untouched so Qt uses native logical density (factor 1.0). Fullscreen hides the
+    // system bars, so usable differs from full only by the display-cutout insets; system bar insets are logged for
+    // diagnostics but not subtracted.
     androidDiagCheckpoint(
         QStringLiteral("[android] scale setup: policy=native factor=%1 native=1 path=%2 fullPx=%3x%4 usablePx=%5x%6 "
-                       "insets=%7,%8,%9,%10 content=%11x%12 density=%13 usableDp=%14x%15 fullDp=%16x%17 "
-                       "stripDp=%18 QT_SCALE_FACTOR=unset")
+                       "cutout=%7,%8,%9,%10 sys=%11,%12,%13,%14 content=%15x%16 density=%17 usableDp=%18x%19 "
+                       "fullDp=%20x%21 fullscreen=immersive QT_SCALE_FACTOR=unset")
             .arg(fit, 0, 'f', 4)
             .arg(m.path)
             .arg(fullW)
             .arg(fullH)
             .arg(usableW)
             .arg(usableH)
-            .arg(m.insetL)
-            .arg(m.insetT)
-            .arg(m.insetR)
-            .arg(m.insetB)
+            .arg(m.cutL)
+            .arg(m.cutT)
+            .arg(m.cutR)
+            .arg(m.cutB)
+            .arg(m.sysL)
+            .arg(m.sysT)
+            .arg(m.sysR)
+            .arg(m.sysB)
             .arg(m.contentW)
             .arg(m.contentH)
             .arg(m.density, 0, 'f', 3)
             .arg(logicalW, 0, 'f', 1)
             .arg(logicalH, 0, 'f', 1)
             .arg(fullLogicalW, 0, 'f', 1)
-            .arg(fullLogicalH, 0, 'f', 1)
-            .arg(shell::kAndroidStripDp));
+            .arg(fullLogicalH, 0, 'f', 1));
 }
 
 void androidLogFitScale() {
@@ -173,7 +189,9 @@ void androidLogFitScale() {
     }
     const QRect g = scr->geometry();
     const QRect a = scr->availableGeometry();
-    const double factor = shell::androidScaleFactor();
+    const double factor = qEnvironmentVariable("QT_SCALE_FACTOR").toDouble() > 0.05
+                              ? qEnvironmentVariable("QT_SCALE_FACTOR").toDouble()
+                              : 1.0;
     if (g_fit.measured) {
         const double expectedW = g_fit.logicalW / g_fit.fit;
         const double expectedH = g_fit.logicalH / g_fit.fit;
@@ -181,10 +199,10 @@ void androidLogFitScale() {
         const double expectedFullH = g_fit.fullLogicalH / g_fit.fit;
         const bool honored =
             std::abs(a.width() - expectedW) <= 2.0 && std::abs(a.height() - expectedH) <= 2.0;
-        androidDiagCheckpoint(QStringLiteral("[android] scale active: policy=native screen=%1x%2@%3,%4 avail=%5x%6@%7,%8 "
-                                             "dpr=%9 logicalDpi=%10 factor=%11 stripLogical=%12 path=%13 usablePx=%14x%15 "
-                                             "fullPx=%16x%17 insets=%18,%19,%20,%21 content=%22x%23 usableDp=%24x%25 "
-                                             "expectedAvail=%26x%27 expectedFull=%28x%29 honoredAvail=%30")
+        androidDiagCheckpoint(QStringLiteral("[android] scale active: policy=native fullscreen=immersive screen=%1x%2@%3,%4 "
+                                             "avail=%5x%6@%7,%8 dpr=%9 logicalDpi=%10 factor=%11 path=%12 usablePx=%13x%14 "
+                                             "fullPx=%15x%16 cutout=%17,%18,%19,%20 sys=%21,%22,%23,%24 content=%25x%26 "
+                                             "usableDp=%27x%28 expectedAvail=%29x%30 expectedFull=%31x%32 honoredAvail=%33")
                                   .arg(g.width())
                                   .arg(g.height())
                                   .arg(g.x())
@@ -196,16 +214,19 @@ void androidLogFitScale() {
                                   .arg(scr->devicePixelRatio(), 0, 'f', 3)
                                   .arg(scr->logicalDotsPerInch(), 0, 'f', 1)
                                   .arg(factor, 0, 'f', 4)
-                                  .arg(shell::androidLogicalPx(shell::kAndroidStripDp))
                                   .arg(g_fit.path)
                                   .arg(g_fit.usablePxW)
                                   .arg(g_fit.usablePxH)
                                   .arg(g_fit.fullPxW)
                                   .arg(g_fit.fullPxH)
-                                  .arg(g_fit.insetL)
-                                  .arg(g_fit.insetT)
-                                  .arg(g_fit.insetR)
-                                  .arg(g_fit.insetB)
+                                  .arg(g_fit.cutL)
+                                  .arg(g_fit.cutT)
+                                  .arg(g_fit.cutR)
+                                  .arg(g_fit.cutB)
+                                  .arg(g_fit.sysL)
+                                  .arg(g_fit.sysT)
+                                  .arg(g_fit.sysR)
+                                  .arg(g_fit.sysB)
                                   .arg(g_fit.contentW)
                                   .arg(g_fit.contentH)
                                   .arg(g_fit.logicalW, 0, 'f', 1)
@@ -216,8 +237,8 @@ void androidLogFitScale() {
                                   .arg(expectedFullH, 0, 'f', 1)
                                   .arg(honored ? 1 : 0));
     } else {
-        androidDiagCheckpoint(QStringLiteral("[android] scale active: screen=%1x%2@%3,%4 avail=%5x%6@%7,%8 dpr=%9 "
-                                             "logicalDpi=%10 factor=%11 stripLogical=%12")
+        androidDiagCheckpoint(QStringLiteral("[android] scale active: fullscreen=immersive screen=%1x%2@%3,%4 "
+                                             "avail=%5x%6@%7,%8 dpr=%9 logicalDpi=%10 factor=%11")
                                   .arg(g.width())
                                   .arg(g.height())
                                   .arg(g.x())
@@ -228,9 +249,29 @@ void androidLogFitScale() {
                                   .arg(a.y())
                                   .arg(scr->devicePixelRatio(), 0, 'f', 3)
                                   .arg(scr->logicalDotsPerInch(), 0, 'f', 1)
-                                  .arg(factor, 0, 'f', 4)
-                                  .arg(shell::androidLogicalPx(shell::kAndroidStripDp)));
+                                  .arg(factor, 0, 'f', 4));
     }
+}
+
+void androidApplyFullscreen(const char* why) {
+    QJniObject result = QJniObject::callStaticObjectMethod("io/github/toomykins/fugue/FugueAndroidFullscreen",
+                                                         "applyFullscreen", "()Ljava/lang/String;");
+    QString path = QStringLiteral("unavailable");
+    if (result.isValid() && result.object()) {
+        const QString text = result.toString();
+        if (!text.isEmpty()) path = text;
+    }
+    androidDiagCheckpoint(QStringLiteral("[android] fullscreen applied (path=%1 why=%2)")
+                              .arg(path)
+                              .arg(QString::fromLatin1(why ? why : "unknown")));
+}
+
+void androidKeepFullscreen(QWidget* window) {
+    androidApplyFullscreen("startup");
+    if (!window) return;
+    QObject::connect(qApp, &QGuiApplication::applicationStateChanged, window, [](Qt::ApplicationState state) {
+        if (state == Qt::ApplicationActive) androidApplyFullscreen("active");
+    });
 }
 
 void androidFillWindow(QWidget* window, const char* why) {
@@ -241,9 +282,9 @@ void androidFillWindow(QWidget* window, const char* why) {
     if (avail.width() <= 0 || avail.height() <= 0) return;
 
     QSize targetSize = avail.size();
-    // Clamp to the usable logical size computed from Android window metrics/insets. If Qt's availableGeometry already
-    // excludes the bars this is a no-op (within rounding); if it still spans system bars, the clamp keeps the bottom
-    // movement strip above the gesture/navigation bar.
+    // Clamp to the usable logical size computed from Android fullscreen window metrics (display bounds minus display
+    // cutout only). If Qt's availableGeometry already matches it this is a no-op (within rounding); if it still spans a
+    // cutout, the clamp keeps the window inside the usable area instead of clipping under the cutout.
     if (g_fit.measured && g_fit.fit > 0.0) {
         const int expW = int(std::lround(g_fit.logicalW / g_fit.fit));
         const int expH = int(std::lround(g_fit.logicalH / g_fit.fit));
@@ -276,7 +317,7 @@ void androidFillWindow(QWidget* window, const char* why) {
             .arg(avail.x())
             .arg(avail.y())
             .arg(scr->devicePixelRatio(), 0, 'f', 3)
-            .arg(shell::androidScaleFactor(), 0, 'f', 4)
+            .arg(qEnvironmentVariable("QT_SCALE_FACTOR").toDouble() > 0.05 ? qEnvironmentVariable("QT_SCALE_FACTOR").toDouble() : 1.0, 0, 'f', 4)
             .arg(target.width())
             .arg(target.height())
             .arg(target.x())

@@ -115,9 +115,9 @@ private slots:
         QCOMPARE(mac.at(0).at(1).toString(), QString("lg south"));
         QVERIFY(!mac.at(0).at(2).toBool());
     }
-    // The Android movement D-pad holds virtual arrow keys through FocusFilter: same press/up bindings as a real arrow,
-    // routed in the map zone even while the chat field has focus, without typing into the field. REP holds repeat and
-    // release stops them and sends the +UP binding.
+    // Synthetic virtual arrow keys (the API the Android gamepad backend holds; the on-screen movement pad was removed)
+    // go through FocusFilter: same press/up bindings as a real arrow, routed in the map zone even while the chat field
+    // has focus, without typing into the field. REP holds repeat and release stops them and sends the +UP binding.
     void virtualMovementKeysMatchArrows() {
         QSignalSpy mac(filt, &FocusFilter::macroFired);
         auto fired = [&] {

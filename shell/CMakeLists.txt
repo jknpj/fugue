@@ -282,6 +282,7 @@ if(TARGET clientmenu_test)
     ENVIRONMENT "${_shell_profile_env};QT_QPA_PLATFORM=${_shell_native_platform}")
 endif()
 fugue_shell_test(shell_input    input_test)       # keys -> their macro bindings only, command routing
+fugue_shell_test(shell_gamepad  gamepadmap_test)  # pure gamepad mapping: deadzone/hysteresis, direction diff, zoom repeat
 fugue_shell_test(shell_screenshot screenshot_test) # PNG saves, naming, default screenshot controls
 fugue_shell_test(shell_live     live_test)        # winset -> widgets, menu bar, skin button / menu commands, cross-thread sync
 fugue_shell_test(shell_browse   browse_test)      # browse(): popups, loopback origin, page<->client bridge, chat page

@@ -54,6 +54,9 @@ public:
     QSize presentedViewSize() const;
     // Where a pixel of the presented scene is in the widget (the FUGUE_AUTO_RIGHTCLICK dev hook).
     QPointF sceneToWidget(QPointF scenePixel) const;
+    // Synthetic pointer helpers for the gamepad backend: reuse the normal press/release and wheel packet paths.
+    bool clickAt(QPointF position, Qt::MouseButton button, Qt::KeyboardModifiers mods = Qt::NoModifier);
+    bool wheelAt(QPointF position, int notches, Qt::KeyboardModifiers mods = Qt::NoModifier);
     // Explicit GUI-thread capture of the last complete native MAP composition.
     // Call outside render()/frameSubmitted (e.g. a queued client command). No
     // worker frame is consumed, redraw requested or timing sample recorded.

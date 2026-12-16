@@ -769,6 +769,29 @@ void MapWidget::wheelEvent(QWheelEvent* e) {
     if (e->phase() == Qt::ScrollEnd) wheelRemainder_ = {};
     e->accept();
 }
+bool MapWidget::clickAt(QPointF position, Qt::MouseButton button, Qt::KeyboardModifiers mods) {
+    if (!input_ || (button != Qt::LeftButton && button != Qt::RightButton && button != Qt::MiddleButton))
+        return false;
+    const QPoint global = mapToGlobal(position.toPoint());
+    pressPointer(position, global, mods, button);
+    if (!presses_.contains(int(button))) return false;
+    releasePointer(position, global, mods, button);
+    return true;
+}
+bool MapWidget::wheelAt(QPointF position, int notches, Qt::KeyboardModifiers mods) {
+    if (!input_ || notches == 0) return false;
+    const QPoint global = mapToGlobal(position.toPoint());
+    auto p = pointerAt(position, global, mods, Qt::NoButton);
+    if (!p) return false;
+    const int step = notches > 0 ? 1 : -1;
+    p->kind = MapPointer::Wheel;
+    for (int i = 0; i < std::abs(notches); ++i) {
+        p->dx = 0;
+        p->dy = 120.0f * step;
+        input_(*p);
+    }
+    return true;
+}
 void MapWidget::contextMenuEvent(QContextMenuEvent* e) {
     e->accept();
 }  // worker handles the rendered right-button Click on release

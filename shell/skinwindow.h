@@ -51,10 +51,6 @@ class QLabel;
 namespace fugue::shell {
 
 class BrowserPane;
-class FocusFilter;
-#ifdef Q_OS_ANDROID
-class MovementStrip;
-#endif
 
 class SkinWindow : public QWidget {
     Q_OBJECT
@@ -93,12 +89,6 @@ public:
     // (`say` becomes `say "`) and true, or false to type a plain space. Unset means plain spaces.
     using SpaceCompleter = std::function<bool(const QString& line, QString& out)>;
     void setSpaceCompleter(SpaceCompleter c) { spaceCompleter_ = std::move(c); }
-#ifdef Q_OS_ANDROID
-    // The app's key router, for the on-screen movement strip. Held direction buttons become virtual arrow keys there.
-    void setFocusFilter(FocusFilter* filter);
-    // Places/raises the persistent bottom control strip and reserves its height below the skin's client area.
-    void layoutMovementStrip();
-#endif
 
     void appendChat(const QStringList& html);
     void setOutputStyle(const QString& css);  // client.script's <STYLE> sheets, applied to every OUTPUT control
@@ -206,8 +196,7 @@ private:
     void syncMenuChecks(const skin::Menu& m);
     skin::Rect clientRect() const;
     void syncStatusBar(const skin::SkinSnapshot& s);
-    int controlStripHeight() const;
-    int chromeHeight() const { return menuBarHeight() + statusBarHeight() + controlStripHeight(); }
+    int chromeHeight() const { return menuBarHeight() + statusBarHeight(); }
     // The environment half of winget(client, null, ...) (skin/liveskin.cpp kGlobalParams): dpi, screen position, screen size.
     void publishClientEnv();
     void publishFocus(QWidget* now);  // liveskin.h setGuiFocus
@@ -249,10 +238,6 @@ private:
     QMenuBar* bar_ = nullptr;
     QToolButton* sysBtn_ = nullptr;
     QMenu* clientMenu_ = nullptr;
-#ifdef Q_OS_ANDROID
-    FocusFilter* focusFilter_ = nullptr;
-    MovementStrip* movementStrip_ = nullptr;  // persistent child of this window, never deleted by a skin rebuild
-#endif
     QLabel* status_ = nullptr;
     QString hoverName_;  // status_'s text, kept while the skin hides the bar
     QString menuSig_;

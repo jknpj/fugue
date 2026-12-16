@@ -53,6 +53,7 @@
 #ifdef Q_OS_ANDROID
 #include <QMessageBox>
 #include <QStandardPaths>
+#include "app/androidgamepad.h"
 #include "app/androiddiag.h"
 #include "app/androidscale.h"
 #include "app/androidstart.h"
@@ -413,9 +414,6 @@ int clientMain(int argc, char** argv) {  // called by app/launcher.cpp's main() 
     fugue::shell::FocusFilter filt;
     filt.setClientWindow(&win);
     app.installEventFilter(&filt);
-#ifdef Q_OS_ANDROID
-    win.setFocusFilter(&filt);
-#endif
 
     worker.setLiveSkin(win.live());  // wire skin / winset / winget traffic drives the SAME live skin the window paints
     worker.setRscStore(win.rscStore());
@@ -905,10 +903,13 @@ int clientMain(int argc, char** argv) {  // called by app/launcher.cpp's main() 
 
 #ifdef Q_OS_ANDROID
     fugue::app::androidDiagCheckpoint(QStringLiteral("[android] SkinWindow: showing"));
-    // showMaximized() does not make the top-level QWidget fill Android's available screen; show normally and set the
-    // available geometry explicitly (also re-applied on screen/inset changes) so anchored skin panes fill the screen.
+    // showMaximized() does not make the top-level QWidget fill Android's available screen; show normally, apply
+    // immersive sticky fullscreen after the activity decor exists, then fill the usable display geometry explicitly
+    // (also re-applied on screen/inset changes) so anchored skin panes fill the fullscreen display.
     win.show();
+    fugue::app::androidKeepFullscreen(&win);
     fugue::app::androidKeepWindowFilled(&win);
+    fugue::app::startAndroidGamepad(&filt, &win);
 #else
     win.show();
 #endif
@@ -981,6 +982,7 @@ int clientMain(int argc, char** argv) {  // called by app/launcher.cpp's main() 
     int rc = app.exec();
 #ifdef Q_OS_ANDROID
     fugue::app::androidDiagCheckpoint(QStringLiteral("[android] app.exec() returned rc=%1").arg(rc));
+    fugue::app::stopAndroidGamepad();
 #endif
     worker.requestStop();
     const bool stopped = worker.wait(4000);
@@ -1007,7 +1009,7 @@ int main(int argc, char** argv) {
     if (stateDir.isEmpty()) stateDir = QDir::homePath() + "/.fugue";
     QDir().mkpath(stateDir);
     fugue::app::androidDiagSetup(stateDir);  // redirects stderr to <stateDir>/fugue.log, installs handlers
-    // Fit the 640x480 desktop skin baseline + reserved bottom control strip to this screen before QApplication reads
+    // Native-density policy and fullscreen-aware display metrics (full display minus cutout) before QApplication reads
     // QT_SCALE_FACTOR. Logs display metrics/factor to fugue.log.
     fugue::app::androidApplyFitScale();
     // Keep all HOME-relative account/identity/sid state in app-private storage too.
