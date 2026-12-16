@@ -1,7 +1,7 @@
 // MP3 through dr_mp3 (audio/third_party/dr_mp3.h, public domain / MIT-0, built on minimp3). The decoder is picked by the file's
 // bytes (decode.cpp sniff), never its name: vg ships two lobby songs that are MP3 data in files called .ogg.
 //
-// - Files that decode to at most streamThresholdBytes() of float (24 MB: ~68 s of 44.1 kHz stereo) are decoded whole and cached like
+// - Files that decode to at most streamThresholdBytes() of float (kStreamAboveBytes: 24 MB on a desktop, 8 MB on Android) are decoded whole and cached like
 //   Ogg and WAV: vg's MP3 sound effects are 0.5-6 s.
 // - Longer ones are streamed (audio/pcmstream.h): the clip keeps the file bytes and each voice decodes its own way through them,
 //   a few KB of PCM at a time, so a 2.5 MB song costs 2.5 MB, not 100 MB of float, and creating the clip is a header scan, not a
@@ -31,27 +31,6 @@ std::shared_ptr<const Clip> refuse(std::string* err, std::string why) {
 }
 
 bool usableFormat(int rate, int channels) { return rate >= 8000 && rate <= 48000 && channels >= 1 && channels <= 2; }
-
-// A whole MP3 as a PCM clip, up to kWholeDecodeMaxSeconds: the fallback for a stream a sound wants to play reversed or ping-pong.
-std::shared_ptr<const Clip> decodeMp3Pcm(const Bytes& data, int rate, int channels) {
-    drmp3 mp3;
-    if (!drmp3_init_memory(&mp3, data.data(), data.size(), nullptr)) return nullptr;
-    auto c = std::make_shared<Clip>();
-    c->rate = rate;
-    c->channels = channels;
-    c->format = "mp3";
-    const size_t maxFrames = size_t(kWholeDecodeMaxSeconds * double(rate)) + 8192;
-    std::vector<float> buf(size_t(4096) * size_t(channels));
-    bool tooLong = false;
-    while (!tooLong) {
-        const drmp3_uint64 n = drmp3_read_pcm_frames_f32(&mp3, 4096, buf.data());
-        if (n == 0) break;
-        c->samples.insert(c->samples.end(), buf.begin(), buf.begin() + long(n) * channels);
-        tooLong = c->frames() > maxFrames;
-    }
-    drmp3_uninit(&mp3);
-    return tooLong || c->samples.empty() ? nullptr : c;
-}
 
 // One dr_mp3 decoder over the shared file bytes, as a PcmSource: stereo float at the file's rate, restartable for a loop.
 class Mp3Source : public PcmSource {
@@ -123,9 +102,6 @@ std::shared_ptr<const Clip> decodeMp3(ByteSpan b, std::string* err, bool* unsupp
             if (!src->ok()) return nullptr;
             return std::make_unique<ResampledStream>(std::move(src), loop);
         };
-        if (seconds <= kWholeDecodeMaxSeconds) {  // for reverse / ping-pong: see Clip::decodeWhole
-            s->decodeWhole = [data, rate, channels]() { return decodeMp3Pcm(*data, rate, channels); };
-        }
         char line[200];
         std::snprintf(line, sizeof line, "mp3: streaming %zu bytes (%.0f s, %d Hz, %d ch)", b.size(), seconds, rate, channels);
         noteLimited("mp3-open", line, 2000);

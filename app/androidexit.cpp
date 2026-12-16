@@ -18,10 +18,10 @@ const shell::exitinfo::Info& androidExitInfo() {
             info.error = QStringLiteral("no application context");
             return;
         }
-        // At most 12 records are held, 3 are shown; a trace is read up to 96 KB.
+        // At most 12 records are held, 3 are shown; a trace is read up to 96 KB, a native crash's (tombstone) up to 1 MB.
         const QJniObject json = QJniObject::callStaticObjectMethod(
-            "io/github/toomykins/fugue/FugueExitInfo", "read", "(Landroid/content/Context;II)Ljava/lang/String;", app.object(), 12,
-            98304);
+            "io/github/toomykins/fugue/FugueExitInfo", "read", "(Landroid/content/Context;III)Ljava/lang/String;", app.object(), 12,
+            98304, 1048576);
         info = shell::exitinfo::parse(json.isValid() ? json.toString().toUtf8() : QByteArray());
         if (info.error.isEmpty() && !info.available && info.api >= 30) info.error = QStringLiteral("the platform call failed");
         androidDiagCheckpoint(QStringLiteral("[android] exit info: api=%1 available=%2 records=%3 newest=%4")

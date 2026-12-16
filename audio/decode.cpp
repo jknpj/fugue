@@ -110,34 +110,6 @@ private:
 
 namespace {
 std::atomic<size_t> g_streamThreshold{0};
-
-// A whole Ogg as a PCM clip, up to `maxFrames` (null when it is longer or cannot be decoded): the fallback for a stream a sound
-// wants to play reversed or ping-pong.
-std::shared_ptr<const Clip> decodeOggPcm(const Bytes& data, size_t maxFrames) {
-    int e = 0;
-    stb_vorbis* v = stb_vorbis_open_memory(data.data(), int(data.size()), &e, nullptr);
-    if (!v) return nullptr;
-    const stb_vorbis_info info = stb_vorbis_get_info(v);
-    auto c = std::make_shared<Clip>();
-    c->rate = int(info.sample_rate);
-    c->channels = info.channels;
-    c->format = "ogg";
-    bool tooLong = false;
-    if (c->rate > 0 && c->channels > 0) {
-        std::vector<float> buf(size_t(4096) * size_t(c->channels));
-        for (;;) {
-            int n = stb_vorbis_get_samples_float_interleaved(v, c->channels, buf.data(), int(buf.size()));
-            if (n <= 0) break;
-            c->samples.insert(c->samples.end(), buf.begin(), buf.begin() + long(n) * c->channels);
-            if (c->frames() > maxFrames) {
-                tooLong = true;
-                break;
-            }
-        }
-    }
-    stb_vorbis_close(v);
-    return tooLong || c->samples.empty() ? nullptr : c;
-}
 }  // namespace
 
 size_t streamThresholdBytes() {
@@ -201,10 +173,6 @@ std::shared_ptr<const Clip> decodeOgg(ByteSpan b, std::string* err) {
         if (!src->ok()) return nullptr;
         return std::make_unique<ResampledStream>(std::move(src), loop);
     };
-    if (total > 0 && double(total) / double(c->rate) <= kWholeDecodeMaxSeconds) {
-        const size_t maxFrames = size_t(kWholeDecodeMaxSeconds * double(c->rate)) + 8192;
-        s->decodeWhole = [data, maxFrames]() { return decodeOggPcm(*data, maxFrames); };
-    }
     noteLimited("ogg-stream", "ogg: streaming " + std::to_string(b.size()) + " bytes (" +
                                   std::to_string(total ? total / unsigned(c->rate) : 0) + " s, " +
                                   std::to_string(c->rate) + " Hz, " + std::to_string(info.channels) + " ch)",

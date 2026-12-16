@@ -1,4 +1,5 @@
 #include "audio/mixer.h"
+#include <set>
 #include <algorithm>
 #include <cmath>
 
@@ -32,13 +33,6 @@ double freqStep(const Clip* c, double freq, int outRate) {
         eff = freq;  // absolute rate in Hz
     }
     return eff / outRate;
-}
-
-std::shared_ptr<const Clip> resolveForCmd(const Cmd& c) {
-    if (c.clip && c.clip->streamed() && c.clip->decodeWhole && (c.frequency < 0 || c.repeat == kRepeatPingPong)) {
-        if (auto whole = c.clip->decodeWhole()) return whole;
-    }
-    return c.clip;
 }
 
 namespace {
@@ -155,6 +149,22 @@ bool Mixer::evictFor(const Cmd& c) {
     return true;
 }
 
+// What the clips of the voices (playing and queued) hold: decoded samples and stream sources, each clip once. These are held by the voices,
+// outside the clip cache's budget, so Player watches this against a soft limit.
+size_t Mixer::heldBytes() const {
+    std::lock_guard<std::mutex> g(mu_);
+    std::set<const Clip*> seen;
+    size_t n = 0;
+    auto add = [&](const std::shared_ptr<const Clip>& c) {
+        if (c && seen.insert(c.get()).second) n += c->samples.size() * sizeof(float) + c->sourceBytes;
+    };
+    for (const auto& kv : chans_) {
+        add(kv.second.cmd.clip);
+        for (const Cmd& q : kv.second.queue) add(q.clip);
+    }
+    return n;
+}
+
 void Mixer::stopAll() {
     std::lock_guard<std::mutex> g(mu_);
     st_.stopped += int(chans_.size());
@@ -203,7 +213,7 @@ void Mixer::render(float* out, size_t frames) {
 // A module voice: rendered at rate_/|step| and taken frame for frame, so sound.frequency moves pitch and tempo together
 // as it does for a sample. libopenmpt accepts 8-192 kHz; a step outside that is clamped (at 44.1 kHz: x0.23..x5.5).
 void Mixer::renderStream(Voice& v, float* out, size_t frames) {
-    double st = std::fabs(v.step);  // a stream only goes forward: reverse/ping-pong are answered by resolveForCmd (or play forward)
+    double st = std::fabs(v.step);  // a stream only goes forward: reverse plays forward, ping-pong loops (see Clip::streamed)
     if (!v.stream || st == 0) {
         v.done = true;
         return;

@@ -105,8 +105,13 @@ private slots:
         QCOMPARE(bannerReason(parse(infoJson({rec("ANR", 4242, "CACHED", 1766000000000)})), prevRun(4242, false), 1766000100000), QString("ANR"));
         // our own crash marker counts as "not finished" even if a RUN END followed
         QCOMPARE(bannerReason(parse(infoJson({rec("CRASH", 4242, "CACHED", 1766000000000)})), prevRun(4242, true, true), 1766000100000), QString("CRASH"));
-        // killed while the user was looking at it (foreground / visible) shows it whatever the log says
-        QCOMPARE(bannerReason(parse(infoJson({rec("SIGNALED", 4242, "VISIBLE", 1766000000000)})), prevRun(4242, true), 1766000100000), QString("SIGNALED"));
+        // killed while the user was looking at it (foreground / visible), and the run did not finish by itself
+        QCOMPARE(bannerReason(parse(infoJson({rec("SIGNALED", 4242, "VISIBLE", 1766000000000)})), prevRun(4242, false), 1766000100000), QString("SIGNALED"));
+        QCOMPARE(bannerReason(parse(infoJson({rec("SIGNALED", 4242, "FOREGROUND", 1766000000000)})), prevRun(4242, false), 1766000100000), QString("SIGNALED"));
+        // ... but a clean Quit (RUN END) never shows it, whatever importance the platform records for the process afterwards
+        for (const char* imp : {"FOREGROUND", "VISIBLE", "CACHED"})
+            for (const char* why : {"SIGNALED", "LOW_MEMORY", "CRASH", "ANR"})
+                QVERIFY2(bannerReason(parse(infoJson({rec(why, 4242, imp, 1766000000000)})), prevRun(4242, true), 1766000100000).isEmpty(), why);
         // killed in the background with no RUN END: not a crash type, so no banner
         QVERIFY(bannerReason(parse(infoJson({rec("LOW_MEMORY", 4242, "CACHED", 1766000000000)})), prevRun(4242, false), 1766000100000).isEmpty());
         // normal exits never
@@ -198,6 +203,31 @@ private slots:
         Q_UNUSED(r);
         const QString shown = fugue::shell::logredact::redactLog(ex, QStringList());
         QVERIFY(!shown.contains("0123456789abcdef0123456789abcdef"));
+    }
+    // The system may hand over only the start of a tombstone (100-500 KB in all; the reader caps it): what is cut off is memory, logs and fds.
+    void aTruncatedTombstoneStillGivesTheSignalAndFrames() {
+        const QByteArray full = fakeTombstone();
+        QByteArray big = full + pbMsg(18, QByteArray(400000, 'x') + " password=hunter2swordfish") + pbMsg(19, "Cookie: session=COOKIEVALUE123");
+        auto check = [&](const QByteArray& cut, bool frames, const char* what) {
+            QString note;
+            const QString ex = excerptTrace(cut, &note);
+            QVERIFY2(note.contains("native tombstone (") && !note.contains("not decoded"), qPrintable(QString(what) + ": " + note));
+            QVERIFY2(ex.contains("signal: SIGSEGV (SEGV_MAPERR)"), what);
+            QVERIFY2(!frames || ex.contains("MidiPlayer4readEimPfb+84"), what);
+            for (const char* s : {"hunter2swordfish", "TOKENPAYLOAD", "COOKIEVALUE123", "Bearer", "xxxx"}) QVERIFY2(!ex.contains(s), s);
+        };
+        check(full.left(full.indexOf("D/Net") + 7), true, "cut inside the log section");  // the last field is cut mid-way
+        check(full.left(full.indexOf("Cookie") + 3), true, "cut inside the cookie field");
+        check(big.left(100000), true, "cut 100 KB into 400 KB of log");
+        check(big.left(big.size() - 1), true, "one byte short");
+        check(full.left(full.indexOf("I/Fugue") - 1), true, "cut in the field header before the logs");
+        // cut inside the thread table: the signal is still there, the frames are not
+        const int inThreads = full.indexOf("_ZN6fugue5audio") + 6;
+        check(full.left(inThreads), false, "cut inside the frames");
+        // cut before the signal: nothing to go on
+        QString note;
+        QVERIFY(excerptTrace(full.left(10), &note).isEmpty());
+        QVERIFY2(note.contains("not decoded"), qPrintable(note));
     }
     void aBlobThatIsNotATombstoneIsNotShownAtAll() {
         // Random binary around secret-looking strings: not parseable as the tombstone shape -> "not decoded", nothing printed.

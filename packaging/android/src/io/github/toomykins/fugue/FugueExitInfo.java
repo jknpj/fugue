@@ -21,22 +21,22 @@ import java.util.List;
  * this into the "previous run" section of the Logs viewer and decides whether to show the "ended unexpectedly" banner.
  *
  * <p>Returns JSON so the native side has one string to parse: {"api":N,"available":bool,"error":"..","records":[{reason,
- * reasonCode,status,pid,importance,timestamp,description,pss,rss,trace,traceError}]}. A trace is capped at maxTraceBytes and sent
+ * reasonCode,status,pid,importance,timestamp,description,pss,rss,trace,traceError}]}. A trace is capped at maxTraceBytes (maxNativeTraceBytes for a native crash) and sent
  * as ISO-8859-1 text so no byte is lost. Nothing here is secret (no account names): the native side still redacts the text.
  */
 public final class FugueExitInfo {
     private FugueExitInfo() {}
 
-    public static String read(Context context, int maxRecords, int maxTraceBytes) {
+    public static String read(Context context, int maxRecords, int maxTraceBytes, int maxNativeTraceBytes) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
             // API 28-29: nothing recorded. (The API-30 classes live in Api30 so this one loads and verifies on any device.)
             return "{\"api\":" + Build.VERSION.SDK_INT + ",\"available\":false,\"records\":[]}";
         }
-        return Api30.read(context, maxRecords, maxTraceBytes);
+        return Api30.read(context, maxRecords, maxTraceBytes, maxNativeTraceBytes);
     }
 
     private static final class Api30 {
-    static String read(Context context, int maxRecords, int maxTraceBytes) {
+    static String read(Context context, int maxRecords, int maxTraceBytes, int maxNativeTraceBytes) {
         JSONObject out = new JSONObject();
         try {
             out.put("api", Build.VERSION.SDK_INT);
@@ -72,7 +72,9 @@ public final class FugueExitInfo {
                             ByteArrayOutputStream buf = new ByteArrayOutputStream();
                             byte[] chunk = new byte[8192];
                             int n;
-                            while (buf.size() < maxTraceBytes && (n = in.read(chunk, 0, Math.min(chunk.length, maxTraceBytes - buf.size()))) > 0)
+                            // A tombstone is 100-500 KB (the native side decodes only its start); an ANR trace needs far less.
+                            final int cap = reason == ApplicationExitInfo.REASON_CRASH_NATIVE ? maxNativeTraceBytes : maxTraceBytes;
+                            while (buf.size() < cap && (n = in.read(chunk, 0, Math.min(chunk.length, cap - buf.size()))) > 0)
                                 buf.write(chunk, 0, n);
                             r.put("trace", new String(buf.toByteArray(), StandardCharsets.ISO_8859_1));
                         }

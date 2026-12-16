@@ -12,6 +12,11 @@
 namespace fugue::audio {
 
 namespace {
+#ifdef __ANDROID__
+constexpr size_t kHeldSoftLimitBytes = size_t(128) << 20;  // clips held by playing voices; only logged
+#else
+constexpr size_t kHeldSoftLimitBytes = size_t(384) << 20;
+#endif
 constexpr size_t kClipCacheBytes = size_t(64) << 20;  // repeated sounds play without re-decoding
 constexpr size_t kBlockFrames = 1024;                 // ~23 ms at 44.1 kHz
 uint16_t rd16(const uint8_t* p) { return uint16_t(p[0] | p[1] << 8); }
@@ -296,13 +301,17 @@ void Player::runJob(Job& j) {
     }
     Cmd cmd = toCmd(j.msg, std::move(c), j.name);
     // Everything that costs time happens here, on this worker, not under the mixer lock (where the output thread would wait):
-    // a stream asked to play reversed or ping-pong is swapped for its decoded clip, and a stream voice's decoder is opened.
-    cmd.clip = resolveForCmd(cmd);
+    // a stream voice's decoder is opened.
     if (cmd.clip->streamed()) {
         cmd.stream = cmd.clip->open(cmd.repeat != kRepeatNone);
         cmd.streamOpened = true;
     }
     mix_.apply(cmd);
+    // Clips held by playing voices stay alive after the cache evicts them (64 voices of 8 MB would be 512 MB): log it past a soft limit.
+    const size_t held = mix_.heldBytes();
+    if (held > kHeldSoftLimitBytes)
+        noteLimited("held", "audio: voices hold " + std::to_string(held >> 20) + " MB of clips outside the cache budget (soft limit " +
+                              std::to_string(kHeldSoftLimitBytes >> 20) + " MB, " + std::to_string(mix_.active()) + " voices)", 5000);
 }
 
 void Player::decodeLoop() {

@@ -119,36 +119,45 @@ inline bool pbReadVarint(const QByteArray& d, int& pos, quint64& out) {
     return false;
 }
 
-// All fields of one message; false when the bytes are not a well-formed message (so a random blob is never half-read).
-inline bool pbParse(const QByteArray& d, QList<PbField>& out, int maxFields = 20000) {
+// All fields of one message; false when the bytes are not a well-formed message (so a random blob is never half-read; see lenient).
+inline bool pbParse(const QByteArray& d, QList<PbField>& out, bool lenient = false, int maxFields = 20000) {
+    // lenient (the top level of a tombstone, which the system may have cut off: a real one is 100-500 KB): the first malformed or
+    // truncated field ends the parse cleanly, provided the signal (10) or the thread table (16) is already in hand. What follows
+    // those in a tombstone (memory, logs, fds) is never read anyway.
+    auto stop = [&]() {
+        if (!lenient) return false;
+        for (const PbField& f : out)
+            if ((f.number == 10 || f.number == 16) && f.wire == 2) return true;
+        return false;
+    };
     int pos = 0;
     while (pos < d.size()) {
         quint64 tag = 0;
-        if (!pbReadVarint(d, pos, tag)) return false;
+        if (!pbReadVarint(d, pos, tag)) return stop();
         PbField f;
         f.number = int(tag >> 3);
         f.wire = int(tag & 7);
-        if (f.number <= 0 || out.size() >= maxFields) return false;
+        if (f.number <= 0 || out.size() >= maxFields) return stop();
         switch (f.wire) {
             case 0:
-                if (!pbReadVarint(d, pos, f.varint)) return false;
+                if (!pbReadVarint(d, pos, f.varint)) return stop();
                 break;
             case 1:
-                if (pos + 8 > d.size()) return false;
+                if (pos + 8 > d.size()) return stop();
                 pos += 8;
                 break;
             case 5:
-                if (pos + 4 > d.size()) return false;
+                if (pos + 4 > d.size()) return stop();
                 pos += 4;
                 break;
             case 2: {
                 quint64 len = 0;
-                if (!pbReadVarint(d, pos, len) || len > quint64(d.size() - pos)) return false;
+                if (!pbReadVarint(d, pos, len) || len > quint64(d.size() - pos)) return stop();
                 f.bytes = d.mid(pos, int(len));
                 pos += int(len);
                 break;
             }
-            default: return false;
+            default: return stop();
         }
         out << f;
     }
@@ -183,7 +192,7 @@ inline bool isPrintableText(const QByteArray& b) {
 // carries a signal_info whose name is a SIG name, or a thread table.
 inline bool decodeTombstone(const QByteArray& raw, QStringList& lines, int maxFrames = kTraceMaxLines) {
     QList<PbField> top;
-    if (!pbParse(raw, top)) return false;
+    if (!pbParse(raw, top, true)) return false;
     quint64 crashTid = 0;
     bool sawSignal = false, sawThreads = false;
     QStringList head, frames;
@@ -396,7 +405,8 @@ inline QString bannerReason(const Info& info, const PreviousRun& prev, qint64 no
     if (!isAbnormal(r.reason)) return {};
     const bool finishedFromInside = prev.run.hasRunEnd && !prev.run.hasCrashMarker;
     const bool wasInFront = r.importance == QLatin1String("FOREGROUND") || r.importance == QLatin1String("VISIBLE");
-    return ((!finishedFromInside && isCrashType(r.reason)) || wasInFront) ? r.reason : QString();
+    // Nothing is shown for a run that finished by itself (RUN END, no crash marker), whatever the platform says happened to its process after.
+    return (!finishedFromInside && (isCrashType(r.reason) || wasInFront)) ? r.reason : QString();
 }
 
 // ---- the sections ---------------------------------------------------------------------------------------------------------------

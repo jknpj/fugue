@@ -226,52 +226,70 @@ private slots:
         QVERIFY2(std::abs(half - 40.0) < 0.5, qPrintable(QString::number(half)));
         for (double f : {88200.0, 2.0, 22050.0}) QVERIFY(std::abs(secondsToEnd(c, f) - secondsToEnd(pcm, f)) < 0.05);
     }
-    // A stream only goes forward; a sound that asks for reverse or ping-pong gets the decoded clip (files <= kWholeDecodeMaxSeconds).
-    void reverseOnALongFileIsServedByTheDecodedClip() {
+    // A stream only goes forward: reverse (negative frequency) plays forward at the same speed, ping-pong loops. Short files, which
+    // are PCM clips, do both properly (audio_loop_test).
+    void reverseAndPingPongOnAStreamPlayForward() {
         const Bytes b = readBytes(dataFile("chirp_long.ogg"));  // rising 200 -> 2000 Hz over 20 s
         auto c = decode(span(b));
-        QVERIFY(c && c->streamed() && c->decodeWhole);
-        Cmd cmd;
-        cmd.channel = 1;
-        cmd.clip = c;
-        cmd.volume = 1;
-        cmd.frequency = -1;
-        auto whole = resolveForCmd(cmd);
-        QVERIFY(whole && !whole->streamed());
-        QVERIFY(whole->frames() > size_t(44100) * 19 && whole->frames() < size_t(44100) * 21);
-        cmd.clip = whole;
-        Mixer m(44100);
-        m.apply(cmd);
-        std::vector<float> all;
-        std::vector<float> out(2 * 1024);
-        for (size_t f = 0; f < size_t(44100) * 20 && m.active(); f += 1024) {
-            m.render(out.data(), 1024);
-            all.insert(all.end(), out.begin(), out.end());
+        QVERIFY(c && c->streamed());
+        for (int mode = 0; mode < 2; mode++) {
+            Mixer m(44100);
+            Cmd cmd;
+            cmd.channel = 1;
+            cmd.clip = c;
+            cmd.volume = 1;
+            cmd.frequency = mode == 0 ? -1 : 1;
+            cmd.repeat = mode == 0 ? 0 : kRepeatPingPong;
+            m.apply(cmd);
+            std::vector<float> all, out(2 * 1024);
+            for (int i = 0; i < 44; i++) {
+                m.render(out.data(), 1024);
+                all.insert(all.end(), out.begin(), out.end());
+            }
+            const int first = crossings(all, 0, 44100);  // 200 Hz rising: ~200-300 in the first second, not ~1900
+            QVERIFY2(first > 100 && first < 400, qPrintable(QString::number(first)));
+            QCOMPARE(m.active(), size_t(1));
         }
-        QVERIFY(all.size() / 2 > size_t(44100) * 19);
-        const int first = crossings(all, 0, 44100), last = crossings(all, all.size() / 2 - 44100, all.size() / 2);
-        QVERIFY2(first > 3 * last && first > 1500, qPrintable(QString("first second %1 crossings, last %2").arg(first).arg(last)));  // reversed: falling pitch
-        // the same command on the stream itself plays forward (rising pitch): what the fallback exists to avoid
-        cmd.clip = c;
-        Mixer m2(44100);
-        m2.apply(cmd);
-        std::vector<float> fwd;
-        for (int i = 0; i < 44; i++) {
-            m2.render(out.data(), 1024);
-            fwd.insert(fwd.end(), out.begin(), out.end());
-        }
-        QVERIFY(crossings(fwd, 0, 44100) < 300);
-        // ping-pong: the clip is decoded too (and plays on and on)
-        cmd.frequency = 1;
-        cmd.repeat = kRepeatPingPong;
-        QVERIFY(!resolveForCmd(cmd)->streamed());
-        // forward / loop keep the stream
-        cmd.repeat = kRepeatLoop;
-        QVERIFY(resolveForCmd(cmd)->streamed());
-        cmd.repeat = 0;
-        QVERIFY(resolveForCmd(cmd)->streamed());
+        // the same on a long stream with a negative absolute rate: the speed is |f|, the direction forward
+        QCOMPARE(freqStep(c.get(), -88200, 48000), -freqStep(c.get(), 88200, 48000));
     }
-    // The decoder is opened before the command reaches the mixer (Player does it on its worker, not under the mixer lock).
+    // The clips the voices hold (outside the cache budget) are countable, each clip once, and fall back when the voices end.
+    void heldBytesCountsEachPlayingClipOnce() {
+        const Bytes b = readBytes(dataFile("chirp_long.ogg"));
+        auto streamed = decode(span(b));
+        fugue::audio::setStreamThresholdForTests(0);
+        auto pcm = decode(span(b));
+        QVERIFY(streamed && streamed->streamed() && pcm && !pcm->streamed());
+        Mixer m(44100);
+        QCOMPARE(m.heldBytes(), size_t(0));
+        for (int ch = 1; ch <= 4; ch++) {  // four voices on one PCM clip
+            Cmd cmd;
+            cmd.channel = ch;
+            cmd.clip = pcm;
+            cmd.volume = 1;
+            m.apply(cmd);
+        }
+        const size_t one = pcm->samples.size() * sizeof(float);
+        QCOMPARE(m.heldBytes(), one);
+        Cmd s;
+        s.channel = 9;
+        s.clip = streamed;
+        s.volume = 1;
+        m.apply(s);
+        QCOMPARE(m.heldBytes(), one + streamed->sourceBytes);  // a stream holds its file, not its decoded audio
+        m.stopAll();
+        QCOMPARE(m.heldBytes(), size_t(0));
+    }
+    // The platform's default: a phone streams above 8 MB of float (23 s of stereo), a desktop above 24 MB, so that a few ambience loops
+    // fit the 64 MB clip cache.
+    void theThresholdIsPerPlatform() {
+        fugue::audio::setStreamThresholdForTests(0);
+#ifdef __ANDROID__
+        QCOMPARE(kStreamAboveBytes, size_t(8) << 20);
+#else
+        QCOMPARE(kStreamAboveBytes, size_t(24) << 20);
+#endif
+    }    // The decoder is opened before the command reaches the mixer (Player does it on its worker, not under the mixer lock).
     void aStreamOpenedInAdvanceIsUsedAndAFailedOneEndsTheVoice() {
         const Bytes b = readBytes(dataFile("chirp_long.ogg"));
         auto c = decode(span(b));
@@ -304,10 +322,10 @@ private slots:
     }
     // vg ambience loops and effects (20-60 s) stay PCM at the default threshold; only a long song streams.
     void vgSoundsAtTheDefaultThreshold() {
-        fugue::audio::setStreamThresholdForTests(0);
         const QByteArray vg = qgetenv("FUGUE_VG_DIR");
         if (vg.isEmpty()) QSKIP("set FUGUE_VG_DIR to a vgstation13 checkout");
-        int files = 0, streamed = 0, mp3 = 0;
+        for (const size_t thr : {size_t(24) << 20, size_t(8) << 20}) {  // desktop, Android
+        int files = 0, streamed = 0, mp3 = 0, ambStreamed = 0, ambTotal = 0;
         double pcmMbBefore = 0, pcmMbAfter = 0, midMb = 0; int midFiles = 0; double largestMidMb = 0; QString largestMid; double streamedWholeMb = 0, renderMsPerMin = 0, renderMsMax = 0;
         QStringList streamedNames;
         QDirIterator it(QString::fromUtf8(vg) + "/sound", QStringList() << "*.ogg" << "*.mp3", QDir::Files, QDirIterator::Subdirectories);
@@ -317,7 +335,7 @@ private slots:
             if (b.empty() || b.size() > kOggMaxFileBytes) continue;
             files++;
             // before this change: everything over 12 s streamed, shorter was decoded whole; the cache held the decoded floats
-            fugue::audio::setStreamThresholdForTests(0);
+            fugue::audio::setStreamThresholdForTests(thr);
             auto c = decode(span(b));
             if (!c) continue;
             // the old (whole-decode) size of this file, whatever it is now: stream it to the end for its length
@@ -335,6 +353,7 @@ private slots:
                 renderMsPerMin += msPerMin;
                 renderMsMax = std::max(renderMsMax, msPerMin);
                 streamed++;
+                if (path.contains("ambi", Qt::CaseInsensitive)) ambStreamed++;
                 streamedNames << QFileInfo(path).fileName();
                 streamedWholeMb += wholeMb;
             } else {
@@ -342,6 +361,7 @@ private slots:
                 pcmMbAfter += wholeMb;
             }
             if (c->format == "mp3") mp3++;
+            if (path.contains("ambi", Qt::CaseInsensitive)) ambTotal++;
             // old policy: PCM only up to 12 s (a stereo 44.1 kHz float clip of 12 s is 4 MB); the cache would stream the rest
             const double secs = wholeMb * 1048576.0 / 8.0 / 44100.0;
             if (secs <= 12.0) pcmMbBefore += wholeMb;
@@ -352,11 +372,14 @@ private slots:
             }
         }
         QVERIFY(files > 100);
+        qInfo("--- threshold %zu MB (%s): ", thr >> 20, thr == (size_t(8) << 20) ? "Android" : "desktop");
         qInfo("vg sound/ (ogg+mp3): %d files, %d stream at the default threshold (%s); decoded clips cached if every one were loaded: %.0f MB now, %.0f MB under the 12 s policy; the %d files of 12-68 s that are cached PCM again "
               "hold %.0f MB (largest %s, %.0f MB); the streamed ones would be %.0f MB decoded; render cost of a stream: mean %.0f ms per minute of audio (%.1f%% of a core), "
-              "worst %.0f ms per minute",
+              "worst %.0f ms per minute; files with \"ambi\" in the path: %d, %d of them stream",
               files, streamed, qPrintable(streamedNames.join(", ").left(300)), pcmMbAfter, pcmMbBefore, midFiles, midMb, qPrintable(largestMid), largestMidMb, streamedWholeMb,
-              streamed ? renderMsPerMin / streamed : 0.0, streamed ? renderMsPerMin / streamed / 600.0 : 0.0, renderMsMax);
+              streamed ? renderMsPerMin / streamed : 0.0, streamed ? renderMsPerMin / streamed / 600.0 : 0.0, renderMsMax, ambTotal, ambStreamed);
+        }
+        fugue::audio::setStreamThresholdForTests(0);
     }
     void corruptAndTruncatedFilesAreFailuresOrShortStreams() {
         std::string err;

@@ -11,7 +11,7 @@
 //   - Tracker modules play as a Stream (clip.h), not samples. Repeat 1 and 2 both loop by the song's order list, so
 //     ping-pong and negative frequency play forwards.
 //   - A stream of a sampled file (long Ogg/MP3) has its file's own rate (Clip::streamRate), so frequency means what it does for PCM. A stream
-//     only goes forward: a sound that asks for reverse or ping-pong gets the decoded clip instead (resolveForCmd, files <= 60 s).
+//     only goes forward: reverse plays forward and ping-pong loops (a file is only streamed when it is long: a song, long ambience).
 //   - Not implemented: sound.atom tracking, environment/echo, the STREAM status bit, offset/pitch, on-end callbacks.
 #pragma once
 #include <cstdint>
@@ -52,10 +52,6 @@ struct Cmd {
 double attenuate(double dist, double falloff);
 double azimuth(double x, double y, double z);
 double freqStep(const Clip* c, double freq, int outRate);
-// The clip a command should actually play: a stream asked to go reversed (negative frequency) or ping-pong is replaced by its decoded
-// PCM clip (Clip::decodeWhole: only streams of up to kWholeDecodeMaxSeconds have one; decodes here, so call it off the mixer
-// lock); everything else is returned as is.
-std::shared_ptr<const Clip> resolveForCmd(const Cmd& c);
 // Per-side linear gains for a command (volume, pan, and the 3D block when spatial).
 void spatialGains(const Cmd& c, double& l, double& r);
 
@@ -67,6 +63,7 @@ public:
     void render(float* out, size_t frames);  // thread-safe; overwrites `out` (2*frames floats), clipped to [-1,1]
     void stopAll();
     size_t active() const;
+    size_t heldBytes() const;  // decoded samples + stream sources held by the voices, each clip once
     std::vector<int> channels() const;  // live channel ids, sorted
     struct Stats {
         int started = 0, stopped = 0, stolen = 0, dropped = 0;
