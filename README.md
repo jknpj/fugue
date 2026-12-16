@@ -31,6 +31,24 @@ Download the latest build from the [releases page](https://github.com/toomykins/
   The app is not notarized, so the first launch is blocked: open System Settings → Privacy & Security and choose
   "Open Anyway", or run `xattr -dr com.apple.quarantine /Applications/Fugue.app`.
 
+### Android (experimental)
+
+Fugue also runs on Android phones and tablets (arm64, Android 9 or newer). This port is **unofficial and experimental**: expect
+rough edges, and do not rely on it for anything important. It is a sideloaded APK, not distributed through a store.
+
+* **Install:** download `Fugue-android-arm64-<version>.apk` from the Releases page of this repository (pre-releases are marked as
+  such), allow installs from unknown sources for your browser or file manager, and open the APK. Uninstall any earlier test
+  build first: the release is signed with a different key, so Android will not update over it. The signing certificate's
+  SHA-256 fingerprint is printed in each release's notes; check it with `apksigner verify --print-certs`.
+* **Features:** touch controls for the map, gamepad support (Android input devices), native WebView panes for chat and
+  HTML/tgui/NanoUI windows (shown as in-client sheets with a close button, Back and Escape), fullscreen immersive display,
+  and BYOND sign-in with the same hub flow as the desktop client.
+* **Known limits:** no audio yet; Escape only works with a hardware keyboard (use the sheet's close button or Back
+  otherwise); links that need a second client are not supported; find-in-page is a stub. Logs, with account names and
+  session secrets redacted, are under Logs, then Copy, on the start screen: please attach them to bug reports.
+* **Build it yourself:** see [Android in docs/BUILDING.md](docs/BUILDING.md#android-arm64-experimental). Release signing
+  uses a private keystore that is not part of this repository.
+
 ### Build from source
 
 Details and prerequisites are in [docs/BUILDING.md](docs/BUILDING.md):

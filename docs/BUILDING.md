@@ -222,6 +222,58 @@ link (at most one second game window). `pager -install-desktop`
 is not used on macOS. Settings and credentials remain under `~/.fugue`, as on Linux. BYOND CTRL macros use the physical
 Control key on macOS, not Command; paste and the browser find bar also take Command+V and Command+F.
 
+## Android (arm64, experimental)
+
+The Android client is a Qt Widgets app (`fugue-android`) packaged with `androiddeployqt`; the HTML surface is the platform
+WebView (`-DFUGUE_HTML_BACKEND=androidwebview`). Only `arm64-v8a` is built. Cross-compiling needs a **desktop host kit of
+the same Qt version** next to the Android kit.
+
+Prerequisites (versions that are known to work):
+
+* Qt 6.11.3: the `android_arm64_v8a` kit and the desktop host kit (`<Qt>/6.11.3/<host-kit>`, used as `QT_HOST_PATH`)
+* Android SDK with platform 34 or newer and current build-tools, and NDK r26b (`26.1.10909125`)
+* JDK 17, CMake 3.21 or newer, Ninja
+* vcpkg with `libjpeg-turbo:arm64-android` (`vcpkg install libjpeg-turbo:arm64-android`)
+
+Configure and build (set the environment first: `JAVA_HOME`, `ANDROID_HOME`; add the SDK `platform-tools` and `cmdline-tools`
+to `PATH`; `GRADLE_OPTS=-Dorg.gradle.daemon=false` avoids a lingering Gradle daemon):
+
+```bash
+cmake -S . -B build/android -G Ninja \
+  -DCMAKE_TOOLCHAIN_FILE=<NDK>/build/cmake/android.toolchain.cmake \
+  -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-34 \
+  -DANDROID_SDK_ROOT=<SDK> -DANDROID_NDK_ROOT=<NDK> \
+  "-DCMAKE_PREFIX_PATH=<Qt>/6.11.3/android_arm64_v8a;<vcpkg>/installed/arm64-android" \
+  -DCMAKE_FIND_ROOT_PATH_MODE_PACKAGE=BOTH -DCMAKE_FIND_ROOT_PATH_MODE_LIBRARY=BOTH \
+  -DCMAKE_FIND_ROOT_PATH_MODE_INCLUDE=BOTH -DQT_FORCE_MIN_CMAKE_VERSION_FOR_USING_QT=3.21 \
+  -DQT_HOST_PATH=<Qt>/6.11.3/<host-kit> \
+  -DFUGUE_HEADLESS_ONLY=OFF -DFUGUE_HTML_BACKEND=androidwebview -DFUGUE_OPENMPT=OFF
+cmake --build build/android --target fugue-android
+cmake --build build/android --target fugue-android_make_apk
+```
+
+The APK is `build/android/app/android-build/fugue-android.apk`. Without further options this is a debug-deployment build,
+signed with the Android debug key (fine for your own device and for `adb install`). Delete
+`build/android/app/android-build` before packaging again if you changed Java or resource files.
+
+**Release signing.** Add `-DCMAKE_BUILD_TYPE=Release -DFUGUE_RELEASE=ON -DQT_ANDROID_DEPLOYMENT_TYPE=Release
+-DQT_ANDROID_SIGN_APK=ON` to the configure line, and export your own keystore for the packaging step only:
+
+```bash
+export QT_ANDROID_KEYSTORE_PATH=<path-to-your.keystore>
+export QT_ANDROID_KEYSTORE_ALIAS=<alias>
+export QT_ANDROID_KEYSTORE_STORE_PASS=<password>   # prefer a secret store over typing it into a shell history
+export QT_ANDROID_KEYSTORE_KEY_PASS=<password>
+cmake --build build/android --target fugue-android_make_apk
+```
+
+Release APKs on this fork are signed with a private key that is never committed. A build you sign yourself
+is a different app identity to Android (it will not update over, or be updated by, a differently signed install).
+Check a result with `apksigner verify --verbose --print-certs <apk>` and `aapt dump badging <apk>`.
+
+The host-side suites (`fugue_tests browse input clientmenu gamepadmap popupgeometry logredact`) build and run on the desktop;
+the Android-only code paths need a device.
+
 ## Tests
 
 Build first, then run the QtTest suites through CTest. **CTest does not
