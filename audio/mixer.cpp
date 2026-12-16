@@ -19,9 +19,10 @@ double azimuth(double x, double, double z) {
 
 double freqStep(const Clip* c, double freq, int outRate) {
     if (!c || outRate <= 0) return 0;
-    double native = c->rate > 0     ? c->rate
-                    : c->streamed() ? outRate
-                                    : 0;  // a module renders at whatever rate it is asked
+    double native = c->rate > 0       ? c->rate
+                    : c->streamRate > 0 ? c->streamRate  // a stream of an Ogg/MP3 file: its own rate
+                    : c->streamed()     ? outRate        // a module or MIDI renders at whatever rate it is asked
+                                        : 0;
     if (native <= 0) return 0;
     double eff = native;
     if (freq == 0 || freq == 1) {
@@ -31,6 +32,13 @@ double freqStep(const Clip* c, double freq, int outRate) {
         eff = freq;  // absolute rate in Hz
     }
     return eff / outRate;
+}
+
+std::shared_ptr<const Clip> resolveForCmd(const Cmd& c) {
+    if (c.clip && c.clip->streamed() && c.clip->decodeWhole && (c.frequency < 0 || c.repeat == kRepeatPingPong)) {
+        if (auto whole = c.clip->decodeWhole()) return whole;
+    }
+    return c.clip;
 }
 
 namespace {
@@ -66,7 +74,8 @@ void Mixer::start(Voice& v, const Cmd& c) {
     v.pos = v.step < 0 && !clip.streamed() ? double(cutLoop ? clip.loopFrames : clip.frames()) - 1 : 0;
     v.back = v.done = false;
     v.stream.reset();
-    if (c.clip->streamed()) v.stream = c.clip->open(c.repeat != kRepeatNone);  // null if it will not load: done at once
+    if (c.clip->streamed())  // null if it will not load: done at once
+        v.stream = c.streamOpened ? c.stream : std::shared_ptr<Stream>(c.clip->open(c.repeat != kRepeatNone));
     v.paused = c.status & kStatusPaused;
     v.muted = c.status & kStatusMute;
     spatialGains(c, v.gainL, v.gainR);
@@ -194,12 +203,16 @@ void Mixer::render(float* out, size_t frames) {
 // A module voice: rendered at rate_/|step| and taken frame for frame, so sound.frequency moves pitch and tempo together
 // as it does for a sample. libopenmpt accepts 8-192 kHz; a step outside that is clamped (at 44.1 kHz: x0.23..x5.5).
 void Mixer::renderStream(Voice& v, float* out, size_t frames) {
-    double st = std::fabs(v.step);
+    double st = std::fabs(v.step);  // a stream only goes forward: reverse/ping-pong are answered by resolveForCmd (or play forward)
     if (!v.stream || st == 0) {
         v.done = true;
         return;
     }
-    int sr = int(std::clamp(std::lround(rate_ / st), 8000L, 192000L));
+    // A module or MIDI stream has no rate of its own: st is the pitch factor. A stream of a sampled file has: st is then file frames
+    // per output frame, so the pitch factor is st * rate_ / streamRate (1 at the default frequency).
+    const int own = v.cmd.clip->streamRate;
+    const double pitch = own > 0 ? st * double(rate_) / double(own) : st;
+    int sr = int(std::clamp(std::lround(rate_ / pitch), 8000L, 192000L));
     v.sbuf.resize(frames * 2);
     size_t got = v.stream->read(sr, frames, v.sbuf.data());
     double gl = v.muted ? 0 : v.gainL, gr = v.muted ? 0 : v.gainR;

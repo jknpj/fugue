@@ -36,6 +36,8 @@ float peak(const Clip& c, size_t fromFrame, size_t toFrame) {
 class AudioMp3Test : public QObject {
     Q_OBJECT
 private slots:
+    void init() { fugue::audio::setStreamThresholdForTests(size_t(1) << 20); }  // so that a 41 s test file streams
+    void cleanup() { fugue::audio::setStreamThresholdForTests(0); }
     void refusedWhenBuiltWithoutMp3() {
         if (mp3Decoder()) QSKIP("MP3 is built in");
         const Bytes b = readBytes(dataFile("tone.mp3"));
@@ -256,6 +258,7 @@ private slots:
     }
     // The real vg MP3s (FUGUE_VG_DIR = a vgstation13 checkout; skipped otherwise).
     void vgMp3sDecode() {
+        fugue::audio::setStreamThresholdForTests(0);
         NEEDS_MP3();
         const QByteArray vg = qgetenv("FUGUE_VG_DIR");
         if (vg.isEmpty()) QSKIP("set FUGUE_VG_DIR to a vgstation13 checkout");

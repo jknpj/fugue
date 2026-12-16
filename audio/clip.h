@@ -36,6 +36,13 @@ struct Clip {
     // which a one-shot plays out but a loop must not: its period is the song's length.
     size_t loopFrames = 0;
     size_t sourceBytes = 0;  // what `open` holds (the module file), for the clip cache's budget
+    // A stream of a sampled file (Ogg, MP3) has its own sample rate, so `sound.frequency` (a multiplier, or an absolute rate in Hz)
+    // means what it does for a PCM clip. 0 = `the mixer's own` (tracker modules, MIDI).
+    int streamRate = 0;
+    // A stream a sound asks to play REVERSED or PING-PONG (a stream only goes forward) is replaced by this decoded PCM clip, made
+    // on request (Player, on the decoder thread, never under the mixer lock) and only for streams of at most
+    // kWholeDecodeMaxSeconds. Empty: no such fallback (a longer file plays forward, looping for a ping-pong).
+    std::function<std::shared_ptr<const Clip>()> decodeWhole;
     bool streamed() const { return bool(open); }
     size_t frames() const { return channels > 0 ? samples.size() / size_t(channels) : 0; }
 };
@@ -53,10 +60,16 @@ std::shared_ptr<const Clip> decode(ByteSpan b, std::string* err = nullptr, bool*
 
 std::shared_ptr<const Clip> decodeWav(ByteSpan b, std::string* err, bool* unsupported);
 std::shared_ptr<const Clip> decodeOgg(ByteSpan b, std::string* err);
-// Files longer than this are streamed (Ogg, MP3), not decoded whole: a short effect stays a cached PCM clip, a song is decoded a
-// little at a time while it plays. By duration, so the clip cache holds at most ~4 MB of float per decoded clip.
-constexpr double kStreamAboveSeconds = 12.0;
-// The largest Ogg or MP3 accepted at all (vg's biggest song is 7 MB); a hostile file is refused before anything is parsed.
+// Files that would decode to more than this many bytes of float are streamed (Ogg, MP3), not decoded whole: a short effect or an
+// ambience loop stays a cached PCM clip (24 MB = ~68 s of 44.1 kHz stereo), a song is decoded a little at a time while it plays.
+// The decoded size is frames x channels x 4, so a mono file may be twice as long.
+constexpr size_t kStreamAboveBytes = size_t(24) << 20;
+// The longest stream that can be replaced by a decoded clip when a sound asks for reverse or ping-pong playback.
+constexpr double kWholeDecodeMaxSeconds = 60.0;
+// The threshold in force (kStreamAboveBytes unless a test lowered it).
+size_t streamThresholdBytes();
+void setStreamThresholdForTests(size_t bytes);  // 0 restores the default
+// The largest Ogg or MP3 accepted at all (vg's biggest song is 11 MB); a hostile file is refused before anything is parsed.
 constexpr size_t kOggMaxFileBytes = size_t(32) << 20;
 constexpr size_t kMp3MaxFileBytes = size_t(16) << 20;
 // MP3 (dr_mp3), decoded whole. Refused as unsupported when built without FUGUE_MP3 (audio/CMakeLists.txt).

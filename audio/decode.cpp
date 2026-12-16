@@ -1,3 +1,4 @@
+#include <atomic>
 #include "audio/clip.h"
 #include "audio/note.h"
 #include "audio/pcmstream.h"
@@ -107,6 +108,44 @@ private:
 };
 }  // namespace
 
+namespace {
+std::atomic<size_t> g_streamThreshold{0};
+
+// A whole Ogg as a PCM clip, up to `maxFrames` (null when it is longer or cannot be decoded): the fallback for a stream a sound
+// wants to play reversed or ping-pong.
+std::shared_ptr<const Clip> decodeOggPcm(const Bytes& data, size_t maxFrames) {
+    int e = 0;
+    stb_vorbis* v = stb_vorbis_open_memory(data.data(), int(data.size()), &e, nullptr);
+    if (!v) return nullptr;
+    const stb_vorbis_info info = stb_vorbis_get_info(v);
+    auto c = std::make_shared<Clip>();
+    c->rate = int(info.sample_rate);
+    c->channels = info.channels;
+    c->format = "ogg";
+    bool tooLong = false;
+    if (c->rate > 0 && c->channels > 0) {
+        std::vector<float> buf(size_t(4096) * size_t(c->channels));
+        for (;;) {
+            int n = stb_vorbis_get_samples_float_interleaved(v, c->channels, buf.data(), int(buf.size()));
+            if (n <= 0) break;
+            c->samples.insert(c->samples.end(), buf.begin(), buf.begin() + long(n) * c->channels);
+            if (c->frames() > maxFrames) {
+                tooLong = true;
+                break;
+            }
+        }
+    }
+    stb_vorbis_close(v);
+    return tooLong || c->samples.empty() ? nullptr : c;
+}
+}  // namespace
+
+size_t streamThresholdBytes() {
+    const size_t t = g_streamThreshold.load();
+    return t ? t : kStreamAboveBytes;
+}
+void setStreamThresholdForTests(size_t bytes) { g_streamThreshold = bytes; }
+
 std::shared_ptr<const Clip> decodeOgg(ByteSpan b, std::string* err) {
     if (b.size() > kOggMaxFileBytes) {
         fail(err, nullptr, "ogg: file too large (" + std::to_string(b.size()) + " bytes)", false);
@@ -129,16 +168,17 @@ std::shared_ptr<const Clip> decodeOgg(ByteSpan b, std::string* err) {
         return nullptr;
     }
     // A long file (a lobby song: 2-7 MB, 50-150 MB as float) is not decoded here but streamed: the clip keeps the file bytes
-    // and every playing voice decodes its own way through them (audio/pcmstream.h). The length comes from the last page.
-    const size_t streamAbove = size_t(double(c->rate) * kStreamAboveSeconds);
+    // and every playing voice decodes its own way through them (audio/pcmstream.h). "Long" is decoded size: over
+    // streamThresholdBytes() of float. The length comes from the last page.
+    const size_t thresholdFrames = streamThresholdBytes() / (size_t(c->channels) * sizeof(float));
     const unsigned total = stb_vorbis_stream_length_in_samples(v);
-    bool stream = total > streamAbove;
+    bool stream = total > thresholdFrames;
     std::vector<float> buf(size_t(4096) * size_t(c->channels));
     while (!stream) {
         int n = stb_vorbis_get_samples_float_interleaved(v, c->channels, buf.data(), int(buf.size()));
         if (n <= 0) break;
         c->samples.insert(c->samples.end(), buf.begin(), buf.begin() + long(n) * c->channels);
-        if (c->frames() > streamAbove) stream = true;  // the header did not give the length: found out while decoding
+        if (c->frames() > thresholdFrames) stream = true;  // the header did not give the length: found out while decoding
     }
     stb_vorbis_close(v);
     if (!stream) return c;
@@ -151,7 +191,8 @@ std::shared_ptr<const Clip> decodeOgg(ByteSpan b, std::string* err) {
         }
     }
     auto s = std::make_shared<Clip>();
-    s->rate = 0;  // "the mixer's own": a stream resamples to whatever rate it is asked for
+    s->rate = 0;  // not a PCM clip: the mixer asks the stream for frames at the rate it wants
+    s->streamRate = c->rate;
     s->channels = 2;
     s->format = "ogg";
     s->sourceBytes = b.size();
@@ -160,6 +201,10 @@ std::shared_ptr<const Clip> decodeOgg(ByteSpan b, std::string* err) {
         if (!src->ok()) return nullptr;
         return std::make_unique<ResampledStream>(std::move(src), loop);
     };
+    if (total > 0 && double(total) / double(c->rate) <= kWholeDecodeMaxSeconds) {
+        const size_t maxFrames = size_t(kWholeDecodeMaxSeconds * double(c->rate)) + 8192;
+        s->decodeWhole = [data, maxFrames]() { return decodeOggPcm(*data, maxFrames); };
+    }
     noteLimited("ogg-stream", "ogg: streaming " + std::to_string(b.size()) + " bytes (" +
                                   std::to_string(total ? total / unsigned(c->rate) : 0) + " s, " +
                                   std::to_string(c->rate) + " Hz, " + std::to_string(info.channels) + " ch)",

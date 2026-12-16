@@ -68,6 +68,10 @@ std::vector<float> readAll(Stream& s, int rate, size_t maxFrames, bool* shortRea
 class AudioStreamTest : public QObject {
     Q_OBJECT
 private slots:
+    // A low threshold, so that the 20 s fixtures stream (the default is 24 MB of float = ~68 s of stereo); tests that are about the
+    // default put it back.
+    void init() { fugue::audio::setStreamThresholdForTests(size_t(1) << 20); }
+    void cleanup() { fugue::audio::setStreamThresholdForTests(0); }
     void aShortOggStaysADecodedClip() {
         const Bytes b = readBytes(dataFile("tone_short.ogg"));
         QVERIFY(!b.empty());
@@ -178,6 +182,182 @@ private slots:
         }
     }
 
+    void aLongFileAtTheDefaultThresholdStaysADecodedClip() {
+        fugue::audio::setStreamThresholdForTests(0);  // 24 MB of float: a 20 s stereo clip is 3.4 MB
+        const Bytes b = readBytes(dataFile("chirp_long.ogg"));
+        auto c = decode(span(b));
+        QVERIFY(c && !c->streamed());
+        QCOMPARE(c->rate, 44100);
+        QVERIFY(c->frames() > size_t(44100) * 19);
+        QCOMPARE(fugue::audio::streamThresholdBytes(), kStreamAboveBytes);
+    }
+    // sound.frequency on a stream: a multiplier or an absolute rate in Hz, relative to the FILE's rate (44.1 kHz here), not the mixer's.
+    void frequencyOnAStreamMeansWhatItDoesForPcm() {
+        const Bytes b = readBytes(dataFile("chirp_long.ogg"));
+        auto c = decode(span(b));
+        QVERIFY(c && c->streamed() && c->streamRate == 44100);
+        // the same command on the decoded clip (the reference) and on the stream must take the same time
+        fugue::audio::setStreamThresholdForTests(0);
+        auto pcm = decode(span(b));
+        QVERIFY(pcm && !pcm->streamed());
+        QCOMPARE(freqStep(c.get(), 88200, 48000), freqStep(pcm.get(), 88200, 48000));
+        QCOMPARE(freqStep(c.get(), 2, 48000), freqStep(pcm.get(), 2, 48000));
+        QCOMPARE(freqStep(c.get(), 0, 48000), freqStep(pcm.get(), 0, 48000));
+        auto secondsToEnd = [&](const std::shared_ptr<const Clip>& clip, double freq) {
+            Mixer m(48000);
+            Cmd cmd;
+            cmd.channel = 1;
+            cmd.clip = clip;
+            cmd.volume = 1;
+            cmd.frequency = freq;
+            m.apply(cmd);
+            std::vector<float> out(2 * 480);
+            int steps = 0;  // 10 ms each
+            while (m.active() && steps < 4000) {
+                m.render(out.data(), 480);
+                steps++;
+            }
+            return steps / 100.0;
+        };
+        const double native = secondsToEnd(c, 0), abs2x = secondsToEnd(c, 88200), mult2x = secondsToEnd(c, 2), half = secondsToEnd(c, 22050);
+        QVERIFY2(std::abs(native - 20.0) < 0.3, qPrintable(QString::number(native)));
+        QVERIFY2(std::abs(abs2x - 10.0) < 0.3, qPrintable(QString::number(abs2x)));  // the bug: an absolute rate was divided by the OUTPUT rate
+        QVERIFY2(std::abs(mult2x - 10.0) < 0.3, qPrintable(QString::number(mult2x)));
+        QVERIFY2(std::abs(half - 40.0) < 0.5, qPrintable(QString::number(half)));
+        for (double f : {88200.0, 2.0, 22050.0}) QVERIFY(std::abs(secondsToEnd(c, f) - secondsToEnd(pcm, f)) < 0.05);
+    }
+    // A stream only goes forward; a sound that asks for reverse or ping-pong gets the decoded clip (files <= kWholeDecodeMaxSeconds).
+    void reverseOnALongFileIsServedByTheDecodedClip() {
+        const Bytes b = readBytes(dataFile("chirp_long.ogg"));  // rising 200 -> 2000 Hz over 20 s
+        auto c = decode(span(b));
+        QVERIFY(c && c->streamed() && c->decodeWhole);
+        Cmd cmd;
+        cmd.channel = 1;
+        cmd.clip = c;
+        cmd.volume = 1;
+        cmd.frequency = -1;
+        auto whole = resolveForCmd(cmd);
+        QVERIFY(whole && !whole->streamed());
+        QVERIFY(whole->frames() > size_t(44100) * 19 && whole->frames() < size_t(44100) * 21);
+        cmd.clip = whole;
+        Mixer m(44100);
+        m.apply(cmd);
+        std::vector<float> all;
+        std::vector<float> out(2 * 1024);
+        for (size_t f = 0; f < size_t(44100) * 20 && m.active(); f += 1024) {
+            m.render(out.data(), 1024);
+            all.insert(all.end(), out.begin(), out.end());
+        }
+        QVERIFY(all.size() / 2 > size_t(44100) * 19);
+        const int first = crossings(all, 0, 44100), last = crossings(all, all.size() / 2 - 44100, all.size() / 2);
+        QVERIFY2(first > 3 * last && first > 1500, qPrintable(QString("first second %1 crossings, last %2").arg(first).arg(last)));  // reversed: falling pitch
+        // the same command on the stream itself plays forward (rising pitch): what the fallback exists to avoid
+        cmd.clip = c;
+        Mixer m2(44100);
+        m2.apply(cmd);
+        std::vector<float> fwd;
+        for (int i = 0; i < 44; i++) {
+            m2.render(out.data(), 1024);
+            fwd.insert(fwd.end(), out.begin(), out.end());
+        }
+        QVERIFY(crossings(fwd, 0, 44100) < 300);
+        // ping-pong: the clip is decoded too (and plays on and on)
+        cmd.frequency = 1;
+        cmd.repeat = kRepeatPingPong;
+        QVERIFY(!resolveForCmd(cmd)->streamed());
+        // forward / loop keep the stream
+        cmd.repeat = kRepeatLoop;
+        QVERIFY(resolveForCmd(cmd)->streamed());
+        cmd.repeat = 0;
+        QVERIFY(resolveForCmd(cmd)->streamed());
+    }
+    // The decoder is opened before the command reaches the mixer (Player does it on its worker, not under the mixer lock).
+    void aStreamOpenedInAdvanceIsUsedAndAFailedOneEndsTheVoice() {
+        const Bytes b = readBytes(dataFile("chirp_long.ogg"));
+        auto c = decode(span(b));
+        QVERIFY(c && c->streamed());
+        Mixer m(48000);
+        Cmd cmd;
+        cmd.channel = 1;
+        cmd.clip = c;
+        cmd.volume = 1;
+        cmd.stream = c->open(false);
+        cmd.streamOpened = true;
+        QVERIFY(cmd.stream);
+        m.apply(cmd);
+        QCOMPARE(m.active(), size_t(1));
+        std::vector<float> out(2 * 1024);
+        float pk = 0;
+        for (int i = 0; i < 20; i++) {
+            m.render(out.data(), 1024);
+            for (float v : out) pk = std::max(pk, std::abs(v));
+        }
+        QVERIFY(pk > 0.05f);
+        Cmd failed = cmd;
+        failed.channel = 2;
+        failed.stream = nullptr;  // tried and failed
+        Mixer m2(48000);
+        m2.apply(failed);
+        std::vector<float> o2(2 * 1024);
+        m2.render(o2.data(), 1024);
+        QCOMPARE(m2.active(), size_t(0));
+    }
+    // vg ambience loops and effects (20-60 s) stay PCM at the default threshold; only a long song streams.
+    void vgSoundsAtTheDefaultThreshold() {
+        fugue::audio::setStreamThresholdForTests(0);
+        const QByteArray vg = qgetenv("FUGUE_VG_DIR");
+        if (vg.isEmpty()) QSKIP("set FUGUE_VG_DIR to a vgstation13 checkout");
+        int files = 0, streamed = 0, mp3 = 0;
+        double pcmMbBefore = 0, pcmMbAfter = 0, midMb = 0; int midFiles = 0; double largestMidMb = 0; QString largestMid; double streamedWholeMb = 0, renderMsPerMin = 0, renderMsMax = 0;
+        QStringList streamedNames;
+        QDirIterator it(QString::fromUtf8(vg) + "/sound", QStringList() << "*.ogg" << "*.mp3", QDir::Files, QDirIterator::Subdirectories);
+        while (it.hasNext()) {
+            const QString path = it.next();
+            const Bytes b = readBytes(path);
+            if (b.empty() || b.size() > kOggMaxFileBytes) continue;
+            files++;
+            // before this change: everything over 12 s streamed, shorter was decoded whole; the cache held the decoded floats
+            fugue::audio::setStreamThresholdForTests(0);
+            auto c = decode(span(b));
+            if (!c) continue;
+            // the old (whole-decode) size of this file, whatever it is now: stream it to the end for its length
+            double wholeMb = 0;
+            if (c->streamed()) {
+                auto s = c->open(false);
+                std::vector<float> buf(2 * 4096);
+                size_t frames = 0;
+                QElapsedTimer rt;
+                rt.start();
+                for (size_t n; (n = s->read(c->streamRate, 4096, buf.data())) > 0;) frames += n;
+                wholeMb = double(frames) * 8.0 / 1048576.0;
+                const double secs = double(frames) / c->streamRate;
+                const double msPerMin = secs > 0 ? double(rt.nsecsElapsed()) / 1e6 / secs * 60.0 : 0;
+                renderMsPerMin += msPerMin;
+                renderMsMax = std::max(renderMsMax, msPerMin);
+                streamed++;
+                streamedNames << QFileInfo(path).fileName();
+                streamedWholeMb += wholeMb;
+            } else {
+                wholeMb = double(c->samples.size()) * 4.0 / 1048576.0;
+                pcmMbAfter += wholeMb;
+            }
+            if (c->format == "mp3") mp3++;
+            // old policy: PCM only up to 12 s (a stereo 44.1 kHz float clip of 12 s is 4 MB); the cache would stream the rest
+            const double secs = wholeMb * 1048576.0 / 8.0 / 44100.0;
+            if (secs <= 12.0) pcmMbBefore += wholeMb;
+            else if (!c->streamed()) {  // 12 s .. 68 s: streamed by the previous policy, a cached PCM clip now
+                midFiles++;
+                midMb += wholeMb;
+                if (wholeMb > largestMidMb) { largestMidMb = wholeMb; largestMid = QFileInfo(path).fileName(); }
+            }
+        }
+        QVERIFY(files > 100);
+        qInfo("vg sound/ (ogg+mp3): %d files, %d stream at the default threshold (%s); decoded clips cached if every one were loaded: %.0f MB now, %.0f MB under the 12 s policy; the %d files of 12-68 s that are cached PCM again "
+              "hold %.0f MB (largest %s, %.0f MB); the streamed ones would be %.0f MB decoded; render cost of a stream: mean %.0f ms per minute of audio (%.1f%% of a core), "
+              "worst %.0f ms per minute",
+              files, streamed, qPrintable(streamedNames.join(", ").left(300)), pcmMbAfter, pcmMbBefore, midFiles, midMb, qPrintable(largestMid), largestMidMb, streamedWholeMb,
+              streamed ? renderMsPerMin / streamed : 0.0, streamed ? renderMsPerMin / streamed / 600.0 : 0.0, renderMsMax);
+    }
     void corruptAndTruncatedFilesAreFailuresOrShortStreams() {
         std::string err;
         bool unsupported = true;
@@ -222,6 +402,7 @@ private slots:
     // The real vg songs (FUGUE_VG_DIR = a vgstation13 checkout; skipped otherwise): every file under sound/music decodes or
     // streams, two of them are MP3 data named .ogg, and the numbers behind the design are printed.
     void vgMusicStreamsWithBoundedMemory() {
+        fugue::audio::setStreamThresholdForTests(0);
         const QByteArray vg = qgetenv("FUGUE_VG_DIR");
         if (vg.isEmpty()) QSKIP("set FUGUE_VG_DIR to a vgstation13 checkout");
         int files = 0, streamed = 0, mp3 = 0;
@@ -275,6 +456,7 @@ private slots:
     }
     // One song through the mixer: working set stays flat while it plays (the old path held ~100 MB of float for a 7 MB file).
     void aSongInTheMixerKeepsMemoryFlat() {
+        fugue::audio::setStreamThresholdForTests(0);
         const QByteArray vg = qgetenv("FUGUE_VG_DIR");
         if (vg.isEmpty()) QSKIP("set FUGUE_VG_DIR to a vgstation13 checkout");
         const QString path = QString::fromUtf8(vg) + "/sound/music/imbossible.ogg";  // MP3 data

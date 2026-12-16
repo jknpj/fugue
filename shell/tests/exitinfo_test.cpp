@@ -30,6 +30,44 @@ const QString kAnrTrace =
     "  native: #00 pc 000000000004f3a8  /apex/com.android.runtime/lib64/bionic/libc.so (syscall+28)\n"
     "  at java.lang.Object.wait(Native Method)\n  at io.github.toomykins.fugue.FugueActivity.onBackPressed(FugueActivity.java:80)\n"
     "memory near x0: 41414141 42424242 password=hunter2\n";
+QJsonObject rec(const QString& reason, qint64 pid, const QString& importance, qint64 ts) {
+    QJsonObject r = record(reason, 0, 0, ts);
+    r["pid"] = double(pid);
+    r["importance"] = importance;
+    return r;
+}
+PreviousRun prevRun(qint64 pid, bool runEnd, bool crashMarker = false) {
+    QString log = QString("=== RUN START 2026-12-16T09:00:00.000Z%1 ===\n[android] version=0.5.10\n").arg(pid ? QString(" pid=%1").arg(pid) : QString());
+    if (crashMarker) log += "=== CRASH: signal 11 ===\n";
+    if (runEnd) log += "=== RUN END rc=0 2026-12-16T09:30:00.000Z ===\n";
+    log += "=== RUN START 2026-12-16T10:00:00.000Z pid=9999 ===\n";
+    return previousRunOf(log, true);
+}
+QByteArray pbVar(quint64 v) {
+    QByteArray o;
+    do { char b = char(v & 0x7f); v >>= 7; if (v) b |= char(0x80); o += b; } while (v);
+    return o;
+}
+QByteArray pbNum(int field, quint64 v) { return pbVar(quint64(field) << 3) + pbVar(v); }
+QByteArray pbMsg(int field, const QByteArray& b) { return pbVar((quint64(field) << 3) | 2) + pbVar(quint64(b.size())) + b; }
+QByteArray fakeTombstone() {
+    QByteArray frame0 = pbNum(1, 0x7f2c4) + pbMsg(4, "_ZN6fugue5audio10MidiPlayer4readEimPfb") + pbNum(5, 84) +
+                        pbMsg(6, "/data/app/~~x==/io.github.toomykins.fugue-y==/lib/arm64/libfugue-android_arm64-v8a.so");
+    QByteArray thread = pbNum(1, 4290) + pbMsg(2, "Fugue-audio token=ghp_THREADNAMETOKEN") + pbMsg(4, frame0);
+    QByteArray entry = pbNum(1, 4290) + pbMsg(2, thread);
+    QByteArray sig = pbNum(1, 11) + pbMsg(2, "SIGSEGV") + pbMsg(4, "SEGV_MAPERR");
+    QByteArray t = pbNum(1, 0);  // (a real tombstone has NULs: arch = 0)
+    t += pbMsg(2, "google/panther/panther:16/BP4A");                       // build fingerprint
+    t += pbNum(6, 4290) + pbMsg(10, sig) + pbMsg(14, "bad_alloc at http://127.0.0.1:41999/0123456789abcdef0123456789abcdef/");
+    t += pbMsg(16, entry);
+    // the parts that can hold secrets: logcat, open files, mappings, memory dumps
+    t += pbMsg(18, "I/Fugue: Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.TOKENPAYLOAD.SIGNATURE");
+    t += pbMsg(18, "D/Net: password=hunter2swordfish&user=JohnDoe");
+    t += pbMsg(19, "Cookie: session=COOKIEVALUE123; csrftoken=ABCDEF");
+    t += pbMsg(21, pbMsg(1, "/data/user/0/io.github.toomykins.fugue/files/key.txt") + pbMsg(2, "ghp_MEMORYDUMPSECRET"));
+    t += pbMsg(22, pbMsg(1, "token=sk-live-123456789"));
+    return t;
+}
 }  // namespace
 
 class ExitInfoTest : public QObject {
@@ -43,7 +81,6 @@ private slots:
         QCOMPARE(i.records[0].reason, QString("CRASH_NATIVE"));
         QCOMPARE(i.records[0].status, 11);
         QCOMPARE(i.records[0].pssKb, qint64(150000));
-        QVERIFY(previousRunEndedAbnormally(i));
         QVERIFY(!parse("not json").available);
         QVERIFY(!parse("[1,2]").available);
         QVERIFY(!parse("{}").available);
@@ -53,11 +90,52 @@ private slots:
             QVERIFY2(isAbnormal(r), r);
         for (const char* r : {"EXIT_SELF", "USER_REQUESTED", "USER_STOPPED", "OTHER", "UNKNOWN", "PERMISSION_CHANGE", "REASON_9"})
             QVERIFY2(!isAbnormal(r), r);
-        // Only the NEWEST exit decides the banner: an old crash followed by a clean exit is not "ended unexpectedly".
-        QVERIFY(!previousRunEndedAbnormally(parse(infoJson({record("EXIT_SELF", 1, 0, 2000), record("CRASH", 4, 0, 1000)}))));
-        QVERIFY(previousRunEndedAbnormally(parse(infoJson({record("LOW_MEMORY", 3, 0, 2000), record("EXIT_SELF", 1, 0, 1000)}))));
-        Info none;
-        QVERIFY(!previousRunEndedAbnormally(none));
+    }
+    // ---- which exit record is the previous run, and when the banner shows ----
+    void aCleanQuitThenReclaimOfTheCachedProcessShowsNoBanner() {
+        const PreviousRun p = prevRun(4242, true);  // RUN END written: the app finished by itself
+        QVERIFY(p.found && p.run.pid == 4242 && p.run.hasRunEnd);
+        QVERIFY(bannerReason(parse(infoJson({rec("LOW_MEMORY", 4242, "CACHED", 1766000000000)})), p, 1766000100000).isEmpty());
+        QVERIFY(bannerReason(parse(infoJson({rec("SIGNALED", 4242, "CACHED", 1766000000000)})), p, 1766000100000).isEmpty());
+        const QString s = formatSection(parse(infoJson({rec("SIGNALED", 4242, "CACHED", 1766000000000)})), 1766000100000, &p);
+        QVERIFY(s.contains("<- the previous run") && s.contains("no banner"));
+    }
+    void aRealCrashShowsTheBanner() {
+        QCOMPARE(bannerReason(parse(infoJson({rec("CRASH_NATIVE", 4242, "FOREGROUND", 1766000000000)})), prevRun(4242, false), 1766000100000), QString("CRASH_NATIVE"));
+        QCOMPARE(bannerReason(parse(infoJson({rec("ANR", 4242, "CACHED", 1766000000000)})), prevRun(4242, false), 1766000100000), QString("ANR"));
+        // our own crash marker counts as "not finished" even if a RUN END followed
+        QCOMPARE(bannerReason(parse(infoJson({rec("CRASH", 4242, "CACHED", 1766000000000)})), prevRun(4242, true, true), 1766000100000), QString("CRASH"));
+        // killed while the user was looking at it (foreground / visible) shows it whatever the log says
+        QCOMPARE(bannerReason(parse(infoJson({rec("SIGNALED", 4242, "VISIBLE", 1766000000000)})), prevRun(4242, true), 1766000100000), QString("SIGNALED"));
+        // killed in the background with no RUN END: not a crash type, so no banner
+        QVERIFY(bannerReason(parse(infoJson({rec("LOW_MEMORY", 4242, "CACHED", 1766000000000)})), prevRun(4242, false), 1766000100000).isEmpty());
+        // normal exits never
+        QVERIFY(bannerReason(parse(infoJson({rec("EXIT_SELF", 4242, "FOREGROUND", 1766000000000)})), prevRun(4242, false), 1766000100000).isEmpty());
+    }
+    void anExitRecordOfAnotherPidIsNotThePreviousRun() {
+        const Info i = parse(infoJson({rec("CRASH_NATIVE", 777, "FOREGROUND", 1766000000000), rec("EXIT_SELF", 4242, "CACHED", 1765990000000)}));
+        QCOMPARE(matchRecord(i, prevRun(4242, true), 1766000100000), 1);
+        QCOMPARE(matchRecord(i, prevRun(555, false), 1766000100000), -1);  // nothing has pid 555
+        const PreviousRun p555 = prevRun(555, false);
+        QVERIFY(bannerReason(i, p555, 1766000100000).isEmpty());
+        QVERIFY(formatSection(i, 1766000100000, &p555).contains("no exit record has the previous run's pid 555"));
+    }
+    void withoutALoggedPidTheTimeWindowDecides() {
+        // old log: no pid on RUN START, none on the next lines; the run started 09:00Z (1765875600000 ms?), next run 10:00Z.
+        const QString log = "=== RUN START 2026-12-16T09:00:00.000Z ===\n[android] version=0.5.10\n=== RUN START 2026-12-16T10:00:00.000Z ===\n";
+        const PreviousRun p = previousRunOf(log, true);
+        QVERIFY(p.found && p.run.pid == 0 && p.run.startMs > 0 && p.nextStartMs > p.run.startMs);
+        const qint64 inside = p.run.startMs + 600000, outside = p.nextStartMs + 3600000 * 5;
+        QCOMPARE(bannerReason(parse(infoJson({rec("CRASH", 1, "FOREGROUND", inside)})), p, outside), QString("CRASH"));
+        QVERIFY(bannerReason(parse(infoJson({rec("CRASH", 1, "FOREGROUND", outside)})), p, outside + 1000).isEmpty());
+        QVERIFY(bannerReason(parse(infoJson({rec("CRASH", 1, "FOREGROUND", p.run.startMs - 600000)})), p, outside).isEmpty());
+    }
+    void parseRunsReadsThePidFromTheStartLine() {
+        const QList<Run> r = parseRuns(QString("=== RUN START 2026-12-16T09:00:00.000Z pid=31 ===\n=== RUN END rc=0 x ===\n=== RUN START 2026-12-16T10:00:00.000Z pid=32 ===").split('\n'));
+        QCOMPARE(r.size(), 2);
+        QCOMPARE(r[0].pid, qint64(31));
+        QVERIFY(r[0].hasRunEnd && !r[1].hasRunEnd);
+        QCOMPARE(r[1].pid, qint64(32));
     }
     void sectionNamesEveryFieldAndStaysBounded() {
         const qint64 now = 1766000600000;
@@ -68,7 +146,6 @@ private slots:
         QVERIFY(s.contains("(10 min ago)"));
         QVERIFY(s.contains("description: desc 0"));
         QVERIFY(s.contains("memory: pss=146 MB rss=302 MB"));
-        QVERIFY(s.contains("the previous run did not end by itself"));
         QVERIFY2(s.count("reason=") == kMaxRecords, "only the newest three exits are shown");
         QVERIFY(s.contains("(3 older exits not shown)"));
         // A description is one bounded line.
@@ -102,29 +179,52 @@ private slots:
         QVERIFY(excerptTrace(wide).size() < kTraceMaxLineChars + 20);
         QVERIFY(excerptTrace({}).isEmpty());
     }
-    void protobufTombstonesGiveOnlyStringsAndSaySo() {
-        // A binary blob with the plain strings a tombstone holds, between protobuf-looking bytes.
-        QByteArray pb;
-        auto field = [&](const QByteArray& s) { pb += QByteArray("\x0a", 1) + char(s.size()) + s + QByteArray("\x10\x00\x80\xff", 4); };
-        field("Segmentation fault");
-        field("/data/app/~~x==/io.github.toomykins.fugue-y==/lib/arm64/libfugue-android_arm64-v8a.so");
-        field("_ZN6fugue5audio10MidiPlayer4readEimPfb");
-        field("tiny");
-        field("SIGSEGV");
+    // ---- native tombstones: a minimal protobuf encoder for the fake one ----
+    void protobufTombstoneGivesSignalAbortAndFramesOnly() {
+        const QByteArray pb = fakeTombstone();
+        QVERIFY(pb.contains('\0') && looksBinary(pb));
         QString note;
-        QVERIFY2(pb.contains('\0') && looksBinary(pb), qPrintable(QString::number(pb.size()) + " nul=" + QString::number(pb.count('\0'))));
         const QString ex = excerptTrace(pb, &note);
-        QVERIFY2(note.contains("protobuf tombstone") && note.contains("not decoded"), qPrintable(note));
+        QVERIFY2(note.contains("native tombstone") && note.contains("signal, abort message and the crashing thread's frames only"), qPrintable(note));
+        QVERIFY2(ex.contains("signal: SIGSEGV (SEGV_MAPERR)"), qPrintable(ex));
+        QVERIFY(ex.contains("Abort message: bad_alloc"));
         QVERIFY(ex.contains("libfugue-android_arm64-v8a.so"));
-        QVERIFY2(ex.contains("_ZN6fugue5audio10MidiPlayer4read"), qPrintable(ex));
-        QVERIFY(ex.contains("SIGSEGV"));
-        QVERIFY(!ex.contains("tiny"));
-        // And a big one stays bounded.
-        QByteArray huge;
-        for (int i = 0; i < 4000; i++) huge += QByteArray("\x0a\x20", 2) + QByteArray("/lib/arm64/libsomething") + QByteArray::number(i) + ".so\x00\xff";
-        QVERIFY(excerptTrace(huge).count('\n') <= kTraceMaxLines);
+        QVERIFY2(ex.contains("_ZN6fugue5audio10MidiPlayer4readEimPfb+84"), qPrintable(ex));
+        // None of the secrets a tombstone also holds is shown, and neither is anything else it carries.
+        for (const char* s : {"hunter2swordfish", "TOKENPAYLOAD", "Bearer", "COOKIEVALUE123", "csrftoken", "ghp_", "sk-live", "THREADNAMETOKEN", "key.txt", "google/panther", "password", "Cookie"})
+            QVERIFY2(!ex.contains(s), s);
+        // The abort message still goes through logredact with the rest of the section (the 32-hex path secret goes).
+        const QJsonObject r = record("CRASH_NATIVE", 5, 11, 1766000000000, "", QString::fromLatin1(pb.toBase64()));
+        Q_UNUSED(r);
+        const QString shown = fugue::shell::logredact::redactLog(ex, QStringList());
+        QVERIFY(!shown.contains("0123456789abcdef0123456789abcdef"));
     }
-    void previousRunSectionIsTheRunBeforeThisOne() {
+    void aBlobThatIsNotATombstoneIsNotShownAtAll() {
+        // Random binary around secret-looking strings: not parseable as the tombstone shape -> "not decoded", nothing printed.
+        QByteArray junk = QByteArray("\xff\xfe\x00\x01", 4) + "password=hunter2swordfish token=ghp_ABCDEFGH Cookie: session=XYZ" + QByteArray("\x00\x80\xff\x07", 4) +
+                          "/data/app/libx.so _ZN3foo3barEv SIGSEGV";
+        QString note;
+        const QString ex = excerptTrace(junk, &note);
+        QVERIFY2(note.contains("native tombstone present") && note.contains("not decoded"), qPrintable(note));
+        QVERIFY(ex.isEmpty());
+        // a valid protobuf that is no tombstone (no signal_info, no threads), full of secret strings
+        QByteArray other = pbNum(1, 0) + pbMsg(3, "password=hunter2swordfish") + pbMsg(5, "token=ghp_ABCDEFGH") + pbMsg(7, "Cookie: session=XYZ") + pbNum(9, 0x80000);
+        QVERIFY(looksBinary(other));
+        QVERIFY(excerptTrace(other, &note).isEmpty());
+        QVERIFY(note.contains("not decoded"));
+        // a signal name that is not a SIG name (e.g. a secret in the signal field) is not shown
+        QByteArray evil = pbMsg(10, pbMsg(2, "token=ghp_ABCDEFGH") + pbMsg(4, "password")) + pbMsg(16, pbMsg(1, ""));
+        QVERIFY(!excerptTrace(pbNum(6, 1) + evil, &note).contains("ghp_"));
+    }
+    void aHugeTombstoneStaysBounded() {
+        QByteArray t = pbNum(6, 1) + pbMsg(10, pbMsg(2, "SIGABRT"));
+        QByteArray thread = pbNum(1, 1);
+        for (int i = 0; i < 4000; i++) thread += pbMsg(4, pbNum(1, quint64(i)) + pbMsg(4, "_Zfn" + QByteArray::number(i)) + pbMsg(6, "/lib/arm64/libsomething.so"));
+        t += pbMsg(16, pbNum(1, 1) + pbMsg(2, thread));
+        const QString ex = excerptTrace(t);
+        QVERIFY(ex.count('\n') <= kTraceMaxLines + 2);
+        QVERIFY(ex.size() <= kTraceMaxChars + 20);
+    }    void previousRunSectionIsTheRunBeforeThisOne() {
         const QString log =
             "\n=== RUN START 2026-12-16T09:00:00 ===\n[android] version=0.5.10\nold line\n=== RUN END rc=0 2026-12-16T09:30:00 ===\n"
             "\n=== RUN START 2026-12-16T10:00:00 ===\n[android] version=0.5.10\n[session] connected\n[android] SkinWindow: showing\n"

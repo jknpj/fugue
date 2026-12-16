@@ -294,7 +294,15 @@ void Player::runJob(Job& j) {
         std::lock_guard<std::mutex> g(cacheMu_);
         st_.played++;
     }
-    mix_.apply(toCmd(j.msg, std::move(c), j.name));
+    Cmd cmd = toCmd(j.msg, std::move(c), j.name);
+    // Everything that costs time happens here, on this worker, not under the mixer lock (where the output thread would wait):
+    // a stream asked to play reversed or ping-pong is swapped for its decoded clip, and a stream voice's decoder is opened.
+    cmd.clip = resolveForCmd(cmd);
+    if (cmd.clip->streamed()) {
+        cmd.stream = cmd.clip->open(cmd.repeat != kRepeatNone);
+        cmd.streamOpened = true;
+    }
+    mix_.apply(cmd);
 }
 
 void Player::decodeLoop() {

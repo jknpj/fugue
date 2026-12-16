@@ -344,6 +344,16 @@ QString readFugueLogCrashAware(const QString& path, int maxNormalLines, int maxC
 QString androidDiagLogPath(const QString& stateDir) { return QDir(stateDir).filePath(QStringLiteral("fugue.log")); }
 
 namespace {
+shell::exitinfo::PreviousRun g_previousRun;  // the run before this one, read before this run writes anything
+
+shell::exitinfo::PreviousRun readPreviousRun(const QString& logPath) {
+    QFile f(logPath);
+    if (!f.open(QIODevice::ReadOnly)) return {};
+    const qint64 size = f.size();
+    if (size > 1024 * 1024) f.seek(size - 1024 * 1024);
+    return shell::exitinfo::previousRunOf(QString::fromUtf8(f.readAll()), false);
+}
+
 bool scanLastRunCrashed(const QString& logPath) {
     QFile f(logPath);
     if (!f.open(QIODevice::ReadOnly)) return false;
@@ -363,6 +373,7 @@ void androidDiagSetup(const QString& stateDir) {
     g_stateDir = stateDir;
     const QString logPath = androidDiagLogPath(stateDir);
     g_previousRunCrashed = scanLastRunCrashed(logPath);  // before rotating/appending this run
+    g_previousRun = readPreviousRun(logPath);
     rotateLogIfNeeded(logPath);
 
     const int fd = ::open(logPath.toUtf8().constData(), O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0600);
@@ -389,7 +400,7 @@ void androidDiagSetup(const QString& stateDir) {
 #else
     const char* abi = "unknown";
 #endif
-    std::fprintf(stderr, "\n=== RUN START %s ===\n", when.toUtf8().constData());
+    std::fprintf(stderr, "\n=== RUN START %s pid=%ld ===\n", when.toUtf8().constData(), long(::getpid()));
     std::fprintf(stderr,
                  "[android] version=%s pid=%ld tid=%ld device=%s product=%s/%s android=%s abi=%s kernel=%s %s\n",
                  fugue::kVersion, long(::getpid()), currentTid(),
@@ -490,12 +501,12 @@ void androidDiagFinish(int rc) {
 }
 
 bool androidDiagPreviousRunCrashed(const QString&) {
-    return g_previousRunCrashed || shell::exitinfo::previousRunEndedAbnormally(androidExitInfo());
+    return g_previousRunCrashed || !androidDiagPreviousRunReason().isEmpty();
 }
 
 QString androidDiagPreviousRunReason() {
-    const shell::exitinfo::Info& info = androidExitInfo();
-    return shell::exitinfo::previousRunEndedAbnormally(info) ? info.records.first().reason : QString();
+    // The exit record is matched to the previous run by pid (logged at RUN START), see shell/exitinfo.h bannerReason.
+    return shell::exitinfo::bannerReason(androidExitInfo(), g_previousRun, QDateTime::currentMSecsSinceEpoch());
 }
 
 namespace {
@@ -517,7 +528,6 @@ QString androidDiagReadTail(const QString& stateDir, int maxLines) {
     QString out;
     // The previous run first (what a bug report needs when the app died): the platform's exit record, then the tail of the
     // previous run's own log. The current run follows, as before.
-    out += shell::exitinfo::formatSection(androidExitInfo(), QDateTime::currentMSecsSinceEpoch());
     {
         QFile lf(androidDiagLogPath(stateDir));
         QString whole;
@@ -526,6 +536,8 @@ QString androidDiagReadTail(const QString& stateDir, int maxLines) {
             if (sz > 1024 * 1024) lf.seek(sz - 1024 * 1024);  // two runs fit in this; the log rotates at 1 MB anyway
             whole = QString::fromUtf8(lf.readAll());
         }
+        const shell::exitinfo::PreviousRun prev = shell::exitinfo::previousRunOf(whole, true);
+        out += shell::exitinfo::formatSection(androidExitInfo(), QDateTime::currentMSecsSinceEpoch(), &prev);
         out += shell::exitinfo::previousRunSection(whole, shell::exitinfo::kPreviousRunLines);
     }
     out += readFugueLogCrashAware(androidDiagLogPath(stateDir), appLines, 600);

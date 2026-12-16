@@ -84,18 +84,21 @@ public class FugueActivity extends QtActivity {
      */
     @Override
     public void onBackPressed() {
-        handleBack();
+        if (FugueGamepadInput.backPressed()) return;
+        super.onBackPressed();  // nothing to close and no game up (the start dialog): the activity's default, which finishes it
     }
 
-    private void handleBack() {
+    /** The OnBackInvokedCallback's version of the above. It must not call super.onBackPressed(): with a callback registered the platform
+     *  routes that back into the dispatcher, i.e. into this callback again. Unhandled Back finishes the activity here, explicitly. */
+    private void handleBackFromCallback() {
         if (FugueGamepadInput.backPressed()) return;
-        super.onBackPressed();
+        finish();
     }
 
     /** The API-33 types live here, so this class verifies and loads on API 28-32 devices (minSdk 28). */
     private static final class PredictiveBack {
         static void register(FugueActivity a) {
-            a.getOnBackInvokedDispatcher().registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, a::handleBack);
+            a.getOnBackInvokedDispatcher().registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, a::handleBackFromCallback);
         }
     }
 

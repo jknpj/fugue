@@ -1,6 +1,7 @@
 #include "app/androidback.h"
 #ifdef Q_OS_ANDROID
 #include <QApplication>
+#include <QDialog>
 #include <QMessageBox>
 #include <QMetaObject>
 #include <QPointer>
@@ -24,8 +25,12 @@ void log(const QString& s) { androidDiagCheckpoint(QStringLiteral("[android] bac
 // fullscreen stays. (The Logs viewer is the same kind of window.)
 void showConfirm() {
     if (g_confirm) return;
+    // Over a modal window that is up (and could not be closed by Back), not behind it: a child of a non-modal window under a modal one
+    // would be blocked by it.
+    QWidget* parent = QApplication::activeModalWidget();
+    if (!parent) parent = g_gameWindow.data();
     auto* box = new QMessageBox(QMessageBox::Question, QStringLiteral("Fugue"), QStringLiteral("Disconnect and quit?"),
-                                QMessageBox::NoButton, g_gameWindow.data());
+                                QMessageBox::NoButton, parent);
     box->setAttribute(Qt::WA_DeleteOnClose);
     QPushButton* quit = box->addButton(QStringLiteral("Quit"), QMessageBox::AcceptRole);
     QPushButton* cancel = box->addButton(QStringLiteral("Cancel"), QMessageBox::RejectRole);
@@ -44,6 +49,23 @@ void showConfirm() {
         }
     });
     box->open();  // not exec(): the game keeps running behind it
+}
+// GUI thread. Back with a QMenu (or other Qt popup) open closes that; with a modal Qt window such as the Logs viewer open it
+// closes that (a QDialog is rejected); only with neither does it ask to quit.
+void closeWhatIsOpenOrConfirm() {
+    if (QWidget* popup = QApplication::activePopupWidget()) {
+        log(QStringLiteral("closing the open menu/popup instead of asking"));
+        popup->close();
+        return;
+    }
+    QWidget* modal = QApplication::activeModalWidget();
+    if (modal && modal != g_gameWindow.data() && modal != g_confirm.data()) {
+        log(QStringLiteral("closing the open window (%1) instead of asking").arg(QString::fromLatin1(modal->metaObject()->className())));
+        if (auto* d = qobject_cast<QDialog*>(modal)) d->reject();
+        else modal->close();
+        return;
+    }
+    showConfirm();
 }
 }  // namespace
 
@@ -73,7 +95,7 @@ bool androidBackHandle() {
             QMetaObject::invokeMethod(qApp, [] { if (g_confirm) g_confirm->reject(); }, Qt::QueuedConnection);
             return true;
         case BackDecision::ConfirmQuit:
-            QMetaObject::invokeMethod(qApp, [] { showConfirm(); }, Qt::QueuedConnection);
+            QMetaObject::invokeMethod(qApp, [] { closeWhatIsOpenOrConfirm(); }, Qt::QueuedConnection);
             return true;
     }
     return false;
