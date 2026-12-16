@@ -9,6 +9,7 @@ import android.os.Build;
 import android.os.Looper;
 import android.util.DisplayMetrics;
 import android.util.TypedValue;
+import android.view.Display;
 import android.view.View;
 import android.view.Window;
 import android.view.WindowInsets;
@@ -117,6 +118,24 @@ public final class FugueAndroidMetrics {
 
     private static String compute(Context ctx) {
         DisplayMetrics dm = ctx.getResources().getDisplayMetrics();
+        boolean realMetrics = false;
+        if (Build.VERSION.SDK_INT < 30) {
+            // API 28-29 has no WindowMetrics; resources' DisplayMetrics can be the system-bar-reserved app area.
+            // getRealMetrics reports the full physical display, matching the fullscreen (bars hidden) layout.
+            try {
+                WindowManager wm = (WindowManager) ctx.getSystemService(Context.WINDOW_SERVICE);
+                Display display = wm != null ? wm.getDefaultDisplay() : null;
+                if (display != null) {
+                    DisplayMetrics real = new DisplayMetrics();
+                    display.getRealMetrics(real);
+                    if (real.widthPixels > 0 && real.heightPixels > 0) {
+                        dm = real;
+                        realMetrics = true;
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+        }
         double density = dm.density > 0.0f ? (double) dm.density : Math.max(1.0, dm.densityDpi / 160.0);
         int fullW = dm.widthPixels > 0 ? dm.widthPixels : 0;
         int fullH = dm.heightPixels > 0 ? dm.heightPixels : 0;
@@ -125,7 +144,7 @@ public final class FugueAndroidMetrics {
         int cutL = 0, cutT = 0, cutR = 0, cutB = 0;
         int sysL = 0, sysT = 0, sysR = 0, sysB = 0;
         int contentW = 0, contentH = 0;
-        String path = "displaymetrics";
+        String path = realMetrics ? "realmetrics" : "displaymetrics";
 
         if (Build.VERSION.SDK_INT >= 30) {
             try {
@@ -190,7 +209,7 @@ public final class FugueAndroidMetrics {
                     if (uw > 0 && uh > 0) {
                         usableW = uw;
                         usableH = uh;
-                        path = "legacy-cutout";
+                        path = realMetrics ? "legacy-realmetrics-cutout" : "legacy-cutout";
                     }
                 }
             } catch (Throwable ignored) {

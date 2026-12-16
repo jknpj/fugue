@@ -8,6 +8,7 @@
 #include <QMetaObject>
 #include <QObject>
 #include <QPointF>
+#include <QPointer>
 #include <QSet>
 #include <QString>
 #include <QWidget>
@@ -16,6 +17,7 @@
 #include <android/keycodes.h>
 #include <cmath>
 #include <cstdio>
+#include <mutex>
 #include <utility>
 #include "app/androiddiag.h"
 #include "shell/focusfilter.h"
@@ -32,6 +34,9 @@ constexpr const char* kJavaClass = "io/github/toomykins/fugue/FugueGamepadInput"
 
 class AndroidGamepad;
 
+// g_gamepad is created/destroyed on the Qt GUI thread and read by JNI callbacks on the Android UI thread. Every
+// access goes through g_gamepadMutex; queued work holds a QPointer so it never dereferences a destroyed tracker.
+std::mutex g_gamepadMutex;
 AndroidGamepad* g_gamepad = nullptr;
 
 QString jstringToQString(JNIEnv* env, jstring s) {
@@ -251,10 +256,9 @@ private:
     shell::MapWidget* defaultMap() const {
         if (!window_) return nullptr;
         auto* mw = dynamic_cast<shell::MapWidget*>(window_->map());
-        if (mw && mw->isVisible()) return mw;
-        for (QWidget* child : window_->findChildren<QWidget*>()) {
-            if (auto* map = dynamic_cast<shell::MapWidget*>(child); map && map->isVisible()) return map;
-        }
+        // Only the visible default map with a presented scene may receive synthesized gamepad clicks/zoom; during a
+        // skin rebuild the default map can be hidden or have no scene, so no-op (logged by the callers) instead.
+        if (!mw || !mw->isVisible() || mw->presentedViewSize().isEmpty()) return nullptr;
         return mw;
     }
 
@@ -328,11 +332,14 @@ private:
 
 template <typename Fn>
 void postToGamepad(Fn&& fn) {
+    std::lock_guard<std::mutex> lock(g_gamepadMutex);
     if (!g_gamepad) return;
+    const QPointer<AndroidGamepad> guard(g_gamepad);
     QMetaObject::invokeMethod(
         g_gamepad,
-        [fn = std::forward<Fn>(fn)]() mutable {
-            if (g_gamepad) fn(g_gamepad);
+        [guard, fn = std::forward<Fn>(fn)]() mutable {
+            AndroidGamepad* gamepad = guard.data();
+            if (gamepad) fn(gamepad);
         },
         Qt::QueuedConnection);
 }
@@ -382,6 +389,7 @@ void registerNativeMethodsOnce() {
 }  // namespace
 
 void startAndroidGamepad(shell::FocusFilter* filter, shell::SkinWindow* window) {
+    std::lock_guard<std::mutex> lock(g_gamepadMutex);
     if (g_gamepad) return;
     registerNativeMethodsOnce();
     g_gamepad = new AndroidGamepad(filter, window);
@@ -389,10 +397,15 @@ void startAndroidGamepad(shell::FocusFilter* filter, shell::SkinWindow* window) 
 }
 
 void stopAndroidGamepad() {
-    if (!g_gamepad) return;
-    g_gamepad->stop();
-    delete g_gamepad;
-    g_gamepad = nullptr;
+    AndroidGamepad* old = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(g_gamepadMutex);
+        old = g_gamepad;
+        g_gamepad = nullptr;
+    }
+    if (!old) return;
+    old->stop();
+    delete old;
 }
 
 }  // namespace fugue::app

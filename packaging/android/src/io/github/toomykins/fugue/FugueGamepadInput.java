@@ -97,11 +97,19 @@ public final class FugueGamepadInput {
 
     private static boolean isGamepadCapable(int sources) {
         return (sources & InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD
-                || (sources & InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK;
+                || (sources & InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK
+                || (sources & InputDevice.SOURCE_DPAD) == InputDevice.SOURCE_DPAD;
     }
 
-    private static boolean isGamepadSource(int source) {
+    /** Key events from hardware d-pads may carry SOURCE_DPAD rather than SOURCE_GAMEPAD/SOURCE_JOYSTICK. */
+    private static boolean isGamepadKeySource(int source) {
         return isGamepadCapable(source);
+    }
+
+    /** Analog stick motion is only delivered by joystick/gamepad sources; keep SOURCE_DPAD out of motion routing. */
+    private static boolean isJoystickMotionSource(int source) {
+        return (source & InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD
+                || (source & InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK;
     }
 
     private static boolean isMappedKey(int keyCode) {
@@ -129,7 +137,7 @@ public final class FugueGamepadInput {
     /** Returns true when the event was a mapped gamepad event consumed for native handling. */
     public static boolean handleKeyEvent(KeyEvent event) {
         if (!sStarted || event == null) return false;
-        if (!isGamepadSource(event.getSource())) return false;
+        if (!isGamepadKeySource(event.getSource())) return false;
         int keyCode = event.getKeyCode();
         if (!isMappedKey(keyCode)) return false;
         int action = event.getAction();
@@ -142,7 +150,7 @@ public final class FugueGamepadInput {
     /** Returns true when the event was a gamepad joystick motion event consumed for native handling. */
     public static boolean handleMotionEvent(MotionEvent event) {
         if (!sStarted || event == null) return false;
-        if (!isGamepadSource(event.getSource())) return false;
+        if (!isJoystickMotionSource(event.getSource())) return false;
         float lx = event.getAxisValue(MotionEvent.AXIS_X);
         float ly = event.getAxisValue(MotionEvent.AXIS_Y);
         float rx = event.getAxisValue(MotionEvent.AXIS_Z);
