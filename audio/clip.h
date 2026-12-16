@@ -53,6 +53,12 @@ std::shared_ptr<const Clip> decode(ByteSpan b, std::string* err = nullptr, bool*
 
 std::shared_ptr<const Clip> decodeWav(ByteSpan b, std::string* err, bool* unsupported);
 std::shared_ptr<const Clip> decodeOgg(ByteSpan b, std::string* err);
+// Files longer than this are streamed (Ogg, MP3), not decoded whole: a short effect stays a cached PCM clip, a song is decoded a
+// little at a time while it plays. By duration, so the clip cache holds at most ~4 MB of float per decoded clip.
+constexpr double kStreamAboveSeconds = 12.0;
+// The largest Ogg or MP3 accepted at all (vg's biggest song is 7 MB); a hostile file is refused before anything is parsed.
+constexpr size_t kOggMaxFileBytes = size_t(32) << 20;
+constexpr size_t kMp3MaxFileBytes = size_t(16) << 20;
 // MP3 (dr_mp3), decoded whole. Refused as unsupported when built without FUGUE_MP3 (audio/CMakeLists.txt).
 std::shared_ptr<const Clip> decodeMp3(ByteSpan b, std::string* err, bool* unsupported);
 bool mp3Decoder();  // this build plays MP3

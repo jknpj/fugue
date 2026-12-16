@@ -1,4 +1,5 @@
 #include <QDirIterator>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QtTest>
 #include <cmath>
@@ -168,25 +169,91 @@ private slots:
         for (size_t i = 200; i < flipped.size(); i += 64) flipped[i] ^= 0x5a;
         (void)decode(span(flipped), &err);
     }
-    void sizeAndDurationAreBounded() {
+    // Long MP3s are streamed (not refused): the clip keeps the file bytes, and a voice decodes its way through them.
+    void aLongMp3IsAStreamThatPlaysToTheEnd() {
         NEEDS_MP3();
         const Bytes tone = readBytes(dataFile("tone.mp3"));
-        // 40 s of concatenated streams: refused (the limit is 30 s).
-        Bytes longer;
+        Bytes longer;  // 40 concatenated streams = ~41 s: past kStreamAboveSeconds
         for (int i = 0; i < 40; i++) longer.insert(longer.end(), tone.begin(), tone.end());
-        QVERIFY(longer.size() < (size_t(1) << 20));
+        std::string err;
+        auto c = decode(span(longer), &err);
+        QVERIFY2(c, err.c_str());
+        QVERIFY(c->streamed());
+        QVERIFY(c->samples.empty());
+        QCOMPARE(c->sourceBytes, longer.size());
+        QCOMPARE(c->format, std::string("mp3"));
+        auto s = c->open(false);
+        QVERIFY(s);
+        const int rate = 48000;  // the file is 44.1 kHz
+        std::vector<float> all, buf(2 * 1000);
+        for (;;) {
+            const size_t n = s->read(rate, 1000, buf.data());
+            all.insert(all.end(), buf.begin(), buf.begin() + long(n) * 2);
+            if (n < 1000) break;
+        }
+        const double secs = double(all.size() / 2) / rate;
+        QVERIFY2(secs > 40.0 && secs < 44.0, qPrintable(QString::number(secs)));
+        // 440 Hz after resampling to 48 kHz: ~132 crossings in 0.3 s, in the second concatenated copy too.
+        for (double from : {0.3, 20.3}) {
+            int cr = 0;
+            for (size_t i = size_t(rate * from); i < size_t(rate * (from + 0.3)); i++)
+                if (all[(i - 1) * 2] < 0.f && all[i * 2] >= 0.f) cr++;
+            QVERIFY2(cr >= 128 && cr <= 137, qPrintable(QString::number(cr)));
+        }
+        // Looping: never short, however long it is read.
+        auto loop = c->open(true);
+        for (int i = 0; i < 3 * 41 * 48; i++) QVERIFY2(loop->read(rate, 1000, buf.data()) == 1000, "a looping stream never ends");
+    }
+    // vg's two lobby songs battle_against_a_machine and imbossible are MP3 data in .ogg files (~2.5 MB): the container is found
+    // by content, so they must reach this decoder, and a 2.5 MB file must be accepted (the old 1 MB cap refused them).
+    void mp3DataInAFileNamedOggPlays() {
+        NEEDS_MP3();
+        const Bytes tone = readBytes(dataFile("tone.mp3"));
+        Bytes song;
+        while (song.size() < size_t(2.5 * 1048576)) song.insert(song.end(), tone.begin(), tone.end());  // ~155 s, 2.5 MB
+        QCOMPARE(sniff(span(song)), std::string("mp3"));  // an ".ogg" name does not matter: only bytes are looked at
         std::string err;
         bool unsupported = true;
-        QVERIFY(!decode(span(longer), &err, &unsupported));
-        QVERIFY2(err.find("longer than") != std::string::npos, err.c_str());
-        QVERIFY(!unsupported);
-        Bytes huge((size_t(1) << 20) + 1, 0);
+        auto c = decode(span(song), &err, &unsupported);
+        QVERIFY2(c, err.c_str());
+        QVERIFY(c->streamed());
+        auto s = c->open(false);
+        std::vector<float> buf(2 * 4096);
+        QVERIFY(s->read(48000, 4096, buf.data()) == 4096);
+    }
+    void sizeAndHostileInputAreBounded() {
+        NEEDS_MP3();
+        std::string err;
+        bool unsupported = true;
+        Bytes huge(kMp3MaxFileBytes + 1, 0);
         huge[0] = 0xff;
         huge[1] = 0xfb;
         QVERIFY(!decode(span(huge), &err, &unsupported));
         QVERIFY2(err.find("too large") != std::string::npos, err.c_str());
+        QVERIFY(!unsupported);
+        // A big file of nothing that decodes: refused quickly, not scanned forever.
+        Bytes nothing(size_t(8) << 20, 0x41);
+        nothing[0] = 0xff;
+        nothing[1] = 0xfb;
+        nothing[2] = 0x90;
+        nothing[3] = 0x64;
+        QElapsedTimer t;
+        t.start();
+        QVERIFY(!decode(span(nothing), &err, &unsupported));
+        QVERIFY2(t.elapsed() < 5000, "garbage must be refused promptly");
+        // A damaged long stream: the voice plays what decodes and ends; looping or not, it must terminate.
+        const Bytes tone = readBytes(dataFile("tone.mp3"));
+        Bytes longer;
+        for (int i = 0; i < 40; i++) longer.insert(longer.end(), tone.begin(), tone.end());
+        for (size_t i = 5000; i < longer.size(); i += 3000) longer[i] ^= 0xff;
+        auto c = decode(span(longer), &err);
+        if (c && c->streamed()) {
+            auto s = c->open(true);
+            std::vector<float> buf(2 * 1000);
+            for (int i = 0; i < 4000; i++)
+                if (s->read(48000, 1000, buf.data()) == 0) break;
+        }
     }
-
     // The real vg MP3s (FUGUE_VG_DIR = a vgstation13 checkout; skipped otherwise).
     void vgMp3sDecode() {
         NEEDS_MP3();
