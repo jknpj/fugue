@@ -76,17 +76,36 @@ private slots:
     }
     void knownAccountLiterals() {
         const QStringList known{"John Doe", "jknpj"};
-        const auto k = expandKnownAccounts(known);
+        const auto k = knownPatterns(known);
         QCOMPARE(redactLine("hello JOHN DOE and john_doe and johndoe and JkNpJ", k),
                  QString("hello <account> and <account> and <account> and <account>"));
         QCOMPARE(redactLine("path /data/john doe/x", k), QString("path /data/<account>/x"));
         // short names are ignored, crash frames survive
-        QCOMPARE(redactLine("ab ab", expandKnownAccounts({"ab"})), QString("ab ab"));
+        QCOMPARE(redactLine("ab ab", knownPatterns({"ab"})), QString("ab ab"));
         const QString frame = "#03 pc 000000000012ab34  /data/app/lib/libfugue-android_arm64-v8a.so (BrowseHost::open+120)";
         QCOMPARE(redactLine(frame, k), frame);
         const QString out = redactLog("zzz John Doe zzz\n=== CRASH ===", known);
         QVERIFY(!out.contains("John Doe"));
         QVERIFY(out.contains("=== CRASH ==="));
+    }    void guestLinesKeepTheirFields() {
+        QCOMPARE(redactLine("decideAccount result kind=0 account= reason=no --account foo (x): a guest"),
+                 QString("decideAccount result kind=0 account= reason=no --account foo (x): a guest"));
+        QCOMPARE(redactLine("decideAccount: accountGiven=0 account= playerLaunch=0"),
+                 QString("decideAccount: accountGiven=0 account= playerLaunch=0"));
+        QCOMPARE(redactLine("start dialog target=1.2.3.4:5000 account= keyTxt=<none>"),
+                 QString("start dialog target=1.2.3.4:5000 account= keyTxt=<none>"));
+        QCOMPARE(redactLine("last field account="), QString("last field account="));
+    }
+    void shortKnownNamesRespectWordBoundaries() {
+        const auto k = knownPatterns({"dead", "Tom"});
+        const QString frame = "#05 pc=0xdeadbeef  /lib/libtomcat.so (Tomography::run+8) deadbeef";
+        QCOMPARE(redactLine(frame, k), frame);
+        QCOMPARE(redactLine("player Tom and dead.", k), QString("player <account> and <account>."));
+    }
+    void proseAfterTheWordAccountSurvives() {
+        const QString prose = "the account was locked because of a long reason (see below) and more";
+        QCOMPARE(redactLine(prose), prose);
+        QCOMPARE(redactLine("sign out of your account (settings)"), QString("sign out of your account (settings)"));
     }    void wholeLogHasNoteAndIsLineStable() {
         const QString in = "a account=x\nkeep\n=== CRASH ===";
         const QString out = redactLog(in);
