@@ -25,8 +25,12 @@ const char* stateName(int s) {
 
 // Runs on the AAudio output thread (or the thread closing the sink). QJniObject attaches the calling thread.
 bool focusHook(bool acquire) {
-    QJniObject ctx = QNativeInterface::QAndroidApplication::context();
-    if (!ctx.isValid()) return false;
+    // The APPLICATION context, never the Activity: focus is keyed to the AudioManager instance, and an Activity that is
+    // recreated would otherwise leak its request (abandon would go through a different manager and miss).
+    QJniObject act = QNativeInterface::QAndroidApplication::context();
+    if (!act.isValid()) return false;
+    QJniObject ctx = act.callObjectMethod("getApplicationContext", "()Landroid/content/Context;");
+    if (!ctx.isValid()) ctx = act;
     if (acquire) {
         const jboolean granted = QJniObject::callStaticMethod<jboolean>(
             kJavaClass, "request", "(Landroid/content/Context;)Z", ctx.object());
@@ -38,21 +42,13 @@ bool focusHook(bool acquire) {
     return true;
 }
 
-// AudioManager.AUDIOFOCUS_*: 1 gain, -1 loss, -2 transient loss, -3 transient loss (duck allowed). Only the transient
-// loss pauses output; a permanent loss or a duck request is left to the system (it ducks a game stream itself).
+// AudioManager.AUDIOFOCUS_* codes go to the focus state machine (audio/gate.h), which decides what each means.
 void JNICALL jniFocusChanged(JNIEnv*, jclass, jint change) {
     audio::PlayGate& g = audio::PlayGate::instance();
-    if (change == 1) {
-        g.setFocusLost(false);
-        audio::note("android focus: gained");
-    } else if (change == -2) {
-        g.setFocusLost(true);
-        audio::note("android focus: lost (transient) - pausing output");
-    } else {
-        audio::note("android focus: change " + std::to_string(int(change)) + " (not pausing)");
-    }
+    g.focus().onFocusChange(int(change));
+    audio::note("android focus: change " + std::to_string(int(change)) + " -> state " +
+                std::to_string(int(g.focus().state())) + (g.shouldPlay() ? " (playing)" : " (paused)"));
 }
-
 const JNINativeMethod kNativeMethods[] = {
     {const_cast<char*>("nativeFocusChanged"), const_cast<char*>("(I)V"), reinterpret_cast<void*>(jniFocusChanged)},
 };

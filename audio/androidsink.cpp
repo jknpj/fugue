@@ -64,7 +64,7 @@ public:
             const std::string why = "device rate " + std::to_string(gotRate) + " != requested " + std::to_string(rate_);
             AAudioStream_close(s_);
             s_ = nullptr;
-            if (err) *err = "AAudio: " + why;
+            if (err) *err = "AAudio " + why;
             return false;
         }
         burst_ = std::max(1, AAudioStream_getFramesPerBurst(s_));
@@ -91,6 +91,7 @@ public:
             return false;
         }
         PlayGate& gate = PlayGate::instance();
+        serviceFocus(gate);
         const OutputStep step = nextStep(running_, gate.shouldPlay());
         if (step == OutputStep::Pause) pauseOutput(gate);
         if (!gate.shouldPlay()) {
@@ -99,7 +100,7 @@ public:
             return true;
         }
         if (step == OutputStep::Resume || !running_) {
-            if (!resumeOutput(gate, err)) return false;
+            if (!resumeOutput(err)) return false;
         }
         pcm_.resize(frames * 2);
         for (size_t i = 0; i < frames * 2; i++) pcm_[i] = toS16(p[i]);
@@ -107,7 +108,8 @@ public:
         size_t left = frames;
         auto progress = std::chrono::steady_clock::now();
         while (left) {
-            const aaudio_result_t n = AAudioStream_write(s_, q, int32_t(left), kWriteTimeoutNs);
+            aaudio_result_t n = AAudioStream_write(s_, q, int32_t(left), kWriteTimeoutNs);
+            if (n == AAUDIO_ERROR_TIMEOUT) n = 0;  // the device is slow, not gone: keep waiting (the stall limit below)
             if (n < 0) {
                 if (n == AAUDIO_ERROR_DISCONNECTED)
                     note("android sink: output device disconnected (route changed) - reopening");
@@ -137,7 +139,10 @@ public:
             running_ = false;
             note("android sink: closed");
         }
-        releaseFocus(PlayGate::instance());
+        PlayGate& g = PlayGate::instance();
+        if (g.focus().release()) {
+            if (auto h = g.focusHook()) h(false);
+        }
     }
     std::string name() const override { return "aaudio"; }
 
@@ -146,41 +151,60 @@ private:
         if (err) *err = std::string("AAudio ") + what + ": " + AAudio_convertResultToText(r);
         return false;
     }
-    void acquireFocus(PlayGate& g) {
-        if (holdsFocus_) return;
-        holdsFocus_ = true;
-        if (auto h = g.focusHook()) {
-            const bool granted = h(true);
-            if (granted)
-                g.setFocusLost(false);  // a fresh grant: any earlier transient loss is over
-            else
-                note("android sink: audio focus request refused - playing anyway");
+    static int64_t nowMs() {
+        return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch())
+            .count();
+    }
+    // Performs the focus side effects the state machine asks for. A refused request leaves the machine in Refused
+    // (output stays paused); it asks again on the next GAIN, the next return to Active and every few seconds.
+    void serviceFocus(PlayGate& g) {
+        FocusMachine& f = g.focus();
+        for (int guard = 0; guard < 3; guard++) {
+            const FocusMachine::Action a = f.nextAction(nowMs());
+            if (a == FocusMachine::Action::None) return;
+            if (a == FocusMachine::Action::Abandon) {
+                if (auto h = g.focusHook()) h(false);
+                f.onAbandoned();
+                continue;
+            }
+            auto h = g.focusHook();
+            const bool granted = h ? h(true) : true;  // no hook (no Java side): nothing to ask, play
+            f.onRequest(granted, nowMs());
+            if (!granted)
+                note("android sink: audio focus refused - staying paused, retrying on gain / foreground / every " +
+                     std::to_string(FocusMachine::kRetryMs / 1000) + " s");
         }
     }
-    void releaseFocus(PlayGate& g) {
-        if (!holdsFocus_) return;
-        holdsFocus_ = false;
-        if (auto h = g.focusHook()) h(false);
-    }
-    bool resumeOutput(PlayGate& g, std::string* err) {
-        acquireFocus(g);
+    bool resumeOutput(std::string* err) {
         aaudio_result_t r = AAudioStream_requestStart(s_);
         if (r != AAUDIO_OK) return fail(err, "requestStart", r);
         if (wasPaused_) note("android sink: resumed");
         wasPaused_ = false;
         running_ = true;
+        xruns_ = AAudioStream_getXRunCount(s_);  // the restart after a flush is not a device underrun
         return true;
+    }
+    // Waits (bounded) for the stream to reach `target`.
+    void waitState(aaudio_stream_state_t target, int64_t timeoutMs) {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
+        aaudio_stream_state_t cur = AAudioStream_getState(s_);
+        while (cur != target && cur != AAUDIO_STREAM_STATE_DISCONNECTED && cur != AAUDIO_STREAM_STATE_UNINITIALIZED &&
+               std::chrono::steady_clock::now() < deadline) {
+            aaudio_stream_state_t next = cur;
+            if (AAudioStream_waitForStateChange(s_, cur, &next, 10 * 1000 * 1000) != AAUDIO_OK) break;
+            cur = next;
+        }
     }
     void pauseOutput(PlayGate& g) {
         const char* why = g.reason();
         (void)AAudioStream_requestPause(s_);
+        waitState(AAUDIO_STREAM_STATE_PAUSED, 100);
+        // Drop what is still buffered (~46 ms), or it plays as a stale blip on resume.
+        if (AAudioStream_requestFlush(s_) == AAUDIO_OK) waitState(AAUDIO_STREAM_STATE_FLUSHED, 100);
         running_ = false;
         wasPaused_ = true;
-        // Hold focus across a transient loss (the system then reports the gain); give it up when backgrounded.
-        if (!g.appActive()) releaseFocus(g);
         note(std::string("android sink: paused (") + why + ")");
-    }
-    void growOnUnderrun() {
+    }    void growOnUnderrun() {
         const int x = AAudioStream_getXRunCount(s_);
         if (x <= xruns_) return;
         xruns_ = x;
@@ -194,7 +218,7 @@ private:
     int rate_;
     AAudioStream* s_ = nullptr;
     int burst_ = 1, capacity_ = 1, bufSize_ = 1, xruns_ = 0;
-    bool running_ = false, wasPaused_ = false, holdsFocus_ = false;
+    bool running_ = false, wasPaused_ = false;
     std::vector<int16_t> pcm_;
 };
 }  // namespace

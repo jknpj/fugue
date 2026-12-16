@@ -12,7 +12,8 @@ import android.media.AudioManager;
  * the system, which ducks a game stream by itself.
  */
 public final class FugueAudioFocus {
-    private static AudioFocusRequest sRequest;
+    private static AudioFocusRequest sRequest;  // the single request (and listener), reused for every request/abandon
+    private static AudioManager sManager;
 
     private FugueAudioFocus() {}
 
@@ -24,10 +25,20 @@ public final class FugueAudioFocus {
         }
     };
 
-    /** True when focus was granted. A delayed grant also counts: the listener reports the eventual gain. */
+    /** The one AudioManager, always from the APPLICATION context: focus is keyed to the manager instance, so a manager
+     *  taken from a recreated Activity could not abandon what the old one requested. */
+    private static AudioManager manager(Context context) {
+        if (sManager == null) {
+            Context app = context.getApplicationContext();
+            sManager = (AudioManager) (app != null ? app : context).getSystemService(Context.AUDIO_SERVICE);
+        }
+        return sManager;
+    }
+
+    /** True when focus was granted. A refusal (e.g. mid-call) is reported as false so the sink stays paused. */
     public static synchronized boolean request(Context context) {
         try {
-            AudioManager am = (AudioManager) context.getSystemService(Context.AUDIO_SERVICE);
+            AudioManager am = manager(context);
             if (am == null) return false;
             if (sRequest == null) {
                 AudioAttributes attrs = new AudioAttributes.Builder()
@@ -39,7 +50,7 @@ public final class FugueAudioFocus {
                         .setOnAudioFocusChangeListener(LISTENER)
                         .build();
             }
-            return am.requestAudioFocus(sRequest) != AudioManager.AUDIOFOCUS_REQUEST_FAILED;
+            return am.requestAudioFocus(sRequest) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED;
         } catch (Throwable t) {
             return false;
         }
@@ -48,12 +59,11 @@ public final class FugueAudioFocus {
     public static synchronized void abandon(Context context) {
         try {
             if (sRequest == null) return;
-            AudioManager am = (AudioManager) context.getSystemService(Context.AUDIO_SERVICE);
+            AudioManager am = manager(context);
             if (am != null) am.abandonAudioFocusRequest(sRequest);
         } catch (Throwable ignored) {
         }
     }
-
     /** AudioManager.AUDIOFOCUS_* code: 1 gain, -1 loss, -2 transient loss, -3 transient loss that may duck. */
     private static native void nativeFocusChanged(int change);
 }

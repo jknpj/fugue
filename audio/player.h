@@ -30,7 +30,13 @@
 
 namespace fugue::audio {
 
-constexpr int kAudioRate = 44100;  // every clip is resampled anyway (sound.frequency); 44.1 kHz needs no negotiation
+// Every clip is resampled anyway (sound.frequency), so the output rate is free. 44.1 kHz needs no negotiation on desktop;
+// Android's native rate is 48 kHz, and opening AAudio at it keeps the device's MMAP fast path (no rate conversion).
+#ifdef __ANDROID__
+constexpr int kAudioRate = 48000;
+#else
+constexpr int kAudioRate = 44100;
+#endif
 constexpr uint8_t kPanBlock = 0x01, kBlock3D = 0x02, kChannelOverride = 0x10;
 
 // One 0x006d frame as typed fields. A frame whose marker block this model cannot account for keeps its head fields only
