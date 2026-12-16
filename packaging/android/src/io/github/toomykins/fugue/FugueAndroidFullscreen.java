@@ -199,7 +199,11 @@ public final class FugueAndroidFullscreen {
         if (Build.VERSION.SDK_INT < 28) return;
         try {
             WindowManager.LayoutParams attrs = window.getAttributes();
-            attrs.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+            // ALWAYS (API 30+) also draws into a cutout on a long edge; SHORT_EDGES before that. Qt's own showFullScreen
+            // sets SHORT_EDGES on every show/raise, which is enough for a landscape cutout on the left/right edge.
+            attrs.layoutInDisplayCutoutMode = Build.VERSION.SDK_INT >= 30
+                    ? WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+                    : WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
             window.setAttributes(attrs);
         } catch (Throwable ignored) {
         }

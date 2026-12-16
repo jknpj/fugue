@@ -112,6 +112,7 @@ int clientMain(int argc, char** argv) {  // called by app/launcher.cpp's main() 
     QApplication app(argc, argv);
 #ifdef Q_OS_ANDROID
     fugue::app::androidLogFitScale();
+    fugue::app::androidWatchTopLevelWindows();
 #endif
     // Vulkan on Wayland presents without vsync: KWin releases a vsync (FIFO) present only every 50 ms while the screen is
     // captured or streamed, holding the window near 15 frames a second. Wayland compositors do not tear unless asked
@@ -916,10 +917,12 @@ int clientMain(int argc, char** argv) {  // called by app/launcher.cpp's main() 
 
 #ifdef Q_OS_ANDROID
     fugue::app::androidDiagCheckpoint(QStringLiteral("[android] SkinWindow: showing"));
-    // showMaximized() does not make the top-level QWidget fill Android's available screen; show normally, apply
-    // immersive sticky fullscreen after the activity decor exists, then fill the usable display geometry explicitly
-    // (also re-applied on screen/inset changes) so anchored skin panes fill the fullscreen display.
-    win.show();
+    // The SkinWindow is shown in Qt::WindowFullScreen and stays there: Qt's Android window calls showFullScreen (bars
+    // hidden, cutout shortEdges, geometry = whole display) on every show/raise of such a window and showNormal (bars
+    // back, cutout NEVER) otherwise - see androidFillWindow. The Java reasserts stay as belt and braces.
+    win.showFullScreen();
+    fugue::app::androidFillWindow(&win, "shown");
+    fugue::app::androidWatchIme(&win);
     fugue::app::androidKeepFullscreen(&win);
     fugue::app::androidKeepWindowFilled(&win);
     fugue::app::startAndroidGamepad(&filt, &win);

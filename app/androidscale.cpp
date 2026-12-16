@@ -4,7 +4,10 @@
 
 #ifdef Q_OS_ANDROID
 #include <QByteArray>
+#include <QEvent>
 #include <QGuiApplication>
+#include <QInputMethod>
+#include <QMetaObject>
 #include <QJniObject>
 #include <QPointer>
 #include <QScreen>
@@ -16,6 +19,7 @@
 #include <algorithm>
 #include <cmath>
 #include "app/androiddiag.h"
+#include "shell/skinwindow.h"
 
 namespace fugue::app {
 namespace {
@@ -116,10 +120,13 @@ void androidApplyFitScale() {
     }
 
     // The activity is sensorLandscape, but orient by longest/shortest side so a pre-rotation reading is still landscape.
-    const int usableW = std::max(m.usableW, m.usableH);
-    const int usableH = std::min(m.usableW, m.usableH);
-    const int fullW = std::max(m.fullW, m.fullH);
-    const int fullH = std::min(m.fullW, m.fullH);
+    // The game runs edge to edge into the display cutout (layoutInDisplayCutoutMode shortEdges/always), so the usable
+    // area is the whole display: the measured full size, the laid-out content size and usable+cutout, whichever is
+    // largest (WindowMetrics can report the size without the cutout strip). The cutout is logged, not subtracted.
+    const int cutW = m.usableW + m.cutL + m.cutR, cutH = m.usableH + m.cutT + m.cutB;
+    const int fullW = std::max({std::max(m.fullW, m.fullH), std::max(m.contentW, m.contentH), std::max(cutW, cutH)});
+    const int fullH = std::max({std::min(m.fullW, m.fullH), std::min(m.contentW, m.contentH), std::min(cutW, cutH)});    const int usableW = fullW;
+    const int usableH = fullH;
     const double logicalW = double(usableW) / m.density;
     const double logicalH = double(usableH) / m.density;
     const double fullLogicalW = double(fullW) / m.density;
@@ -287,50 +294,44 @@ void androidFillWindow(QWidget* window, const char* why) {
     if (!window || !window->isWindow()) return;
     QScreen* scr = window->screen() ? window->screen() : QGuiApplication::primaryScreen();
     if (!scr) return;
-    QRect avail = scr->availableGeometry();
-    if (avail.width() <= 0 || avail.height() <= 0) return;
+    const QRect full = scr->geometry();  // the whole display, display cutout included
+    if (full.width() <= 0 || full.height() <= 0) return;
+    const QRect avail = scr->availableGeometry();
 
-    QSize targetSize = avail.size();
-    // Clamp to the usable logical size computed from Android fullscreen window metrics (display bounds minus display
-    // cutout only). If Qt's availableGeometry already matches it this is a no-op (within rounding); if it still spans a
-    // cutout, the clamp keeps the window inside the usable area instead of clipping under the cutout.
-    if (g_fit.measured && g_fit.fit > 0.0) {
-        const int expW = int(std::lround(g_fit.logicalW / g_fit.fit));
-        const int expH = int(std::lround(g_fit.logicalH / g_fit.fit));
-        if (expW > 0 && expH > 0) {
-            targetSize.setWidth(std::min(targetSize.width(), expW));
-            targetSize.setHeight(std::min(targetSize.height(), expH));
-        }
-    }
-    const QRect target(avail.topLeft(), targetSize);
     const QRect before = window->geometry();
-    if (window->isMaximized() || window->isFullScreen()) {
-        window->setWindowState(window->windowState() & ~(Qt::WindowMaximized | Qt::WindowFullScreen));
-    }
-    if (window->geometry() != target) window->setGeometry(target);
-    // If a widget-level setGeometry was ignored while the window exists, push the target to the native QWindow too.
-    if (window->geometry() != target && window->windowHandle()) window->windowHandle()->setGeometry(target);
+    const bool wasFullScreen = window->isFullScreen();
+    // The main window stays in Qt::WindowFullScreen for good. Qt's Android window (qandroidplatformwindow.cpp,
+    // updateSystemUiVisibility) calls QtWindowInsetsController.showFullScreen on every show/raise of a window in that
+    // state and showNormal otherwise; showNormal re-shows the system bars, restores decorFitsSystemWindows and sets
+    // the cutout mode to NEVER (the black strip). Fullscreen also makes Qt size the window to platformScreen()->geometry().
+    if (!wasFullScreen) window->setWindowState(window->windowState() | Qt::WindowFullScreen);
+    QWindow* handle = window->windowHandle();
+    if (handle && window->isVisible() && handle->geometry() != full)
+        handle->setGeometry(full);  // belt and braces; a no-op when Qt already sized it
     const QRect after = window->geometry();
 
     static QString lastLog;
     const QString now =
-        QStringLiteral("[android] window fill (%1): screen=%2x%3@%4,%5 avail=%6x%7@%8,%9 dpr=%10 factor=%11 "
-                       "target=%12x%13@%14,%15 before=%16x%17@%18,%19 after=%20x%21@%22,%23 state=%24")
+        QStringLiteral("[android] window fill (%1): state=%2 fullScreen=%3 (was %4) screen=%5x%6@%7,%8 "
+                       "avail=%9x%10@%11,%12 dpr=%13 target=full %14x%15@%16,%17 before=%18x%19@%20,%21 "
+                       "after=%22x%23@%24,%25")
             .arg(QString::fromLatin1(why))
-            .arg(scr->geometry().width())
-            .arg(scr->geometry().height())
-            .arg(scr->geometry().x())
-            .arg(scr->geometry().y())
+            .arg(int(window->windowState()))
+            .arg(window->isFullScreen() ? QStringLiteral("yes") : QStringLiteral("NO"))
+            .arg(wasFullScreen ? QStringLiteral("yes") : QStringLiteral("no"))
+            .arg(full.width())
+            .arg(full.height())
+            .arg(full.x())
+            .arg(full.y())
             .arg(avail.width())
             .arg(avail.height())
             .arg(avail.x())
             .arg(avail.y())
             .arg(scr->devicePixelRatio(), 0, 'f', 3)
-            .arg(qEnvironmentVariable("QT_SCALE_FACTOR").toDouble() > 0.05 ? qEnvironmentVariable("QT_SCALE_FACTOR").toDouble() : 1.0, 0, 'f', 4)
-            .arg(target.width())
-            .arg(target.height())
-            .arg(target.x())
-            .arg(target.y())
+            .arg(full.width())
+            .arg(full.height())
+            .arg(full.x())
+            .arg(full.y())
             .arg(before.width())
             .arg(before.height())
             .arg(before.x())
@@ -338,14 +339,75 @@ void androidFillWindow(QWidget* window, const char* why) {
             .arg(after.width())
             .arg(after.height())
             .arg(after.x())
-            .arg(after.y())
-            .arg(int(window->windowState()));
+            .arg(after.y());
     if (now != lastLog) {
         lastLog = now;
         androidDiagCheckpoint(now);
     }
 }
 
+void androidWatchIme(shell::SkinWindow* window) {
+    if (!window) return;
+    QInputMethod* im = QGuiApplication::inputMethod();
+    QPointer<shell::SkinWindow> guard(window);
+    // The window is fullscreen/edge to edge and the soft input mode is adjustNothing, so nothing resizes it for the
+    // keyboard: the skin client is laid out above the keyboard rectangle Qt reports (QtInputDelegate.keyboardGeometryChanged).
+    auto update = [guard, im](const char* why) {
+        if (!guard) return;
+        const bool visible = im->isVisible();
+        const QRectF kb = im->keyboardRectangle();
+        int inset = 0;
+        if (visible && kb.height() > 0.0) {
+            const QPoint topLeft = guard->mapFromGlobal(kb.topLeft().toPoint());
+            inset = std::clamp(guard->height() - topLeft.y(), 0, int(guard->height() * 0.75));
+        }
+        const int before = guard->bottomInset();
+        guard->setBottomInset(inset);
+        androidDiagCheckpoint(QStringLiteral("[android] IME %1: visible=%2 keyboardRect=%3,%4 %5x%6 inset=%7 (was %8) "
+                                             "window=%9x%10")
+                                  .arg(QString::fromLatin1(why))
+                                  .arg(visible ? 1 : 0)
+                                  .arg(kb.x(), 0, 'f', 0)
+                                  .arg(kb.y(), 0, 'f', 0)
+                                  .arg(kb.width(), 0, 'f', 0)
+                                  .arg(kb.height(), 0, 'f', 0)
+                                  .arg(inset)
+                                  .arg(before)
+                                  .arg(guard->width())
+                                  .arg(guard->height()));
+    };
+    QObject::connect(im, &QInputMethod::keyboardRectangleChanged, window, [update] { update("keyboardRectangleChanged"); });
+    QObject::connect(im, &QInputMethod::visibleChanged, window, [update] { update("visibleChanged"); });
+}
+namespace {
+// Debug aid: Qt re-shows the system bars (showNormal) whenever a REGULAR top-level window (not Popup/Dialog/Sheet) is shown
+// or raised without the fullscreen state. Log every such show so a phone log names the culprit.
+class TopLevelWatch : public QObject {
+public:
+    using QObject::QObject;
+    bool eventFilter(QObject* o, QEvent* e) override {
+        if (e->type() != QEvent::Show) return false;
+        auto* w = qobject_cast<QWidget*>(o);
+        if (!w || !w->isWindow()) return false;
+        const Qt::WindowFlags f = w->windowFlags();
+        const bool nonRegular = (f & (Qt::Popup | Qt::Dialog | Qt::Sheet) & ~Qt::Window) != 0;
+        if (nonRegular || w->isFullScreen()) return false;
+        androidDiagCheckpoint(QStringLiteral("[android] regular top-level window shown WITHOUT FullScreen (Qt will "
+                                             "showNormal -> bars): class=%1 name=%2 flags=0x%3 state=%4")
+                                  .arg(QString::fromLatin1(w->metaObject()->className()))
+                                  .arg(w->objectName())
+                                  .arg(quint32(f), 0, 16)
+                                  .arg(int(w->windowState())));
+        return false;
+    }
+};
+}  // namespace
+
+void androidWatchTopLevelWindows() {
+    if (!qApp) return;
+    static TopLevelWatch* watch = new TopLevelWatch(qApp);
+    qApp->installEventFilter(watch);
+}
 void androidKeepWindowFilled(QWidget* window) {
     if (!window) return;
     androidFillWindow(window, "startup");

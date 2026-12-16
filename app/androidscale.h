@@ -4,6 +4,9 @@
 
 #ifdef Q_OS_ANDROID
 class QWidget;
+namespace fugue::shell {
+class SkinWindow;
+}
 
 namespace fugue::app {
 
@@ -26,10 +29,17 @@ void androidApplyFullscreen(const char* why);
 // reassertion is also handled in FugueActivity (Java). Connections are parented to the window.
 void androidKeepFullscreen(QWidget* window);
 
-// Sizes/moves an Android top-level QWidget to the usable screen geometry (Qt QScreen::availableGeometry, clamped to the
-// usable logical size computed before QApplication) and logs before/after geometry. Used instead of showMaximized(),
-// which does not fill the window on Android Qt Widgets.
+// Keeps an Android top-level QWidget in Qt::WindowFullScreen (the platform then hides the bars and sizes it to the whole
+// display, cutout included) and logs state + before/after geometry. Never strips the fullscreen state.
 void androidFillWindow(QWidget* window, const char* why);
+
+// Logs every REGULAR top-level window (not Popup/Dialog/Sheet) shown without Qt::WindowFullScreen: Qt shows the system
+// bars again for those (showNormal). Call once after QApplication.
+void androidWatchTopLevelWindows();
+
+// Lays the skin client out above the soft keyboard (logs `[android] IME ...`); the window itself is not resized. The
+// soft input mode is adjustNothing, so nothing else shrinks the window when the keyboard opens.
+void androidWatchIme(fugue::shell::SkinWindow* window);
 
 // Fills `window` now and re-applies on QScreen available/geometry changes and shortly after show (layout settling).
 // Connections are parented to the window so they disappear with it.

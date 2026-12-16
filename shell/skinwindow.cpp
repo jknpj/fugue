@@ -315,7 +315,19 @@ void SkinWindow::setHoverName(const QString& name) {
 }
 int SkinWindow::statusBarHeight() const { return status_ && !status_->isHidden() ? kStatusBarH : 0; }
 
-skin::Rect SkinWindow::clientRect() const { return {0, 0, width(), std::max(0, height() - chromeHeight())}; }
+void SkinWindow::setBottomInset(int px) {
+    px = std::max(0, px);
+    if (px == bottomInset()) return;
+    setProperty("fugueBottomInset", px);
+    if (!live_ || !live_->loaded()) return;
+    live_->setClient(width(), clientHeight());
+    syncFromLive();
+#ifdef Q_OS_ANDROID
+    if (host_) host_->layoutPopups();
+#endif
+}
+
+skin::Rect SkinWindow::clientRect() const { return {0, 0, width(), clientHeight()}; }
 
 namespace {
 // The main window's `statusbar` setting comes from the skin file, whose default is true. Nothing at runtime reads a winset of it.
@@ -1062,7 +1074,7 @@ void SkinWindow::syncFromLive() {
     if (bar_ && !bar_->isHidden()) bar_->setGeometry(0, 0, width(), bar_->sizeHint().height());
     syncStatusBar(s);
     if (chromeHeight() != before) {
-        live_->setClient(width(), std::max(0, height() - chromeHeight()));
+        live_->setClient(width(), clientHeight());
         s = live_->snapshot();
     }
     // A winset of the main window's size names its client area; the menu bar and the status strip come on top, as they
@@ -1077,7 +1089,7 @@ void SkinWindow::syncFromLive() {
             if (isMaximized() || isFullScreen()) {
                 restoreClient_ = requestedClient_;
                 publishWindowState();
-                live_->setClient(width(), std::max(0, height() - chromeHeight()));
+                live_->setClient(width(), clientHeight());
                 s = live_->snapshot();
             } else {
                 resize(s.windowWidth, s.windowHeight + chromeHeight());
@@ -1325,7 +1337,7 @@ void SkinWindow::resizeEvent(QResizeEvent* e) {
     if (status_ && !status_->isHidden())
         status_->setGeometry(0, std::max(0, height() - kStatusBarH), width(), kStatusBarH);
     if (!live_->loaded()) return;
-    live_->setClient(width(), std::max(0, height() - chromeHeight()));
+    live_->setClient(width(), clientHeight());
     syncFromLive();
 #ifdef Q_OS_ANDROID
     host_->layoutPopups();
