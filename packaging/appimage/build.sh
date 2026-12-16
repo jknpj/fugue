@@ -64,6 +64,7 @@ export EXTRA_QT_PLUGINS="wayland-decoration-client;wayland-graphics-integration-
     --desktop-file "$appdir/usr/share/applications/$id.desktop" \
     --icon-file "$appdir/usr/share/icons/hicolor/256x256/apps/$id.png" --icon-filename "$id" )
 test -e "$appdir/usr/lib/libopenmpt.so.0" || { echo "build.sh: libopenmpt was not bundled" >&2; exit 1; }
+test -e "$appdir/usr/share/fugue/midi/fugue-gm.sf3" || { echo "build.sh: the MIDI soundfont was not installed" >&2; exit 1; }
 test -x "$appdir/usr/libexec/QtWebEngineProcess" || { echo "build.sh: QtWebEngineProcess was not bundled" >&2; exit 1; }
 
 rm -f "$out/Fugue-x86_64.AppImage"

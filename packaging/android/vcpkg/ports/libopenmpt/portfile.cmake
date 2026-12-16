@@ -26,3 +26,11 @@ endif()
 
 file(REMOVE_RECURSE "${CURRENT_PACKAGES_DIR}/debug/include")
 vcpkg_install_copyright(FILE_LIST "${SOURCE_PATH}/LICENSE")
+
+# Marker for Fugue's Android configure (audio/CMakeLists.txt): this libopenmpt is the overlay build (no mpg123, no LGPL code).
+file(WRITE "${CURRENT_PACKAGES_DIR}/share/libopenmpt/fugue-overlay.txt"
+  "libopenmpt built by Fugue's overlay port (packaging/android/vcpkg): no mpg123, no libogg/libvorbis; minimp3 and stb_vorbis bundled.\n")
+
+# The bundled decoders' notices travel with the library's copyright file.
+file(READ "${SOURCE_PATH}/include/minimp3/LICENSE" _minimp3_license)
+file(APPEND "${CURRENT_PACKAGES_DIR}/share/libopenmpt/copyright" "\n\n--- minimp3 (bundled, CC0 1.0) ---\n${_minimp3_license}")

@@ -1,7 +1,7 @@
 // MP3 through dr_mp3 (audio/third_party/dr_mp3.h, public domain / MIT-0, built on minimp3), decoded whole to float PCM
 // like the Ogg and WAV paths: vg's MP3s are short sound effects (the longest is 141 KB, about 9 s), so there is no reason to
-// stream. Memory is bounded: input over kMp3MaxFileBytes and anything that would decode to more than kMp3MaxSeconds of audio
-// are refused (90 s of stereo is about 34 MB, inside the 64 MB clip cache). Built when FUGUE_HAVE_MP3 is set (CMake option
+// stream. Memory is bounded: input over kMp3MaxFileBytes (1 MB) and anything that would decode to more than kMp3MaxSeconds (30 s) of audio
+// are refused (30 s of stereo float is about 10 MB of the 64 MB clip cache). Built when FUGUE_HAVE_MP3 is set (CMake option
 // FUGUE_MP3, ON by default); without it MP3 is refused as unsupported, as it always was.
 #include <chrono>
 #include "audio/clip.h"
@@ -17,8 +17,8 @@ namespace fugue::audio {
 
 #if FUGUE_HAVE_MP3
 namespace {
-constexpr size_t kMp3MaxFileBytes = size_t(4) << 20;
-constexpr size_t kMp3MaxSeconds = 90;
+constexpr size_t kMp3MaxFileBytes = size_t(1) << 20;  // vg's largest MP3 is 141 KB
+constexpr size_t kMp3MaxSeconds = 30;                // and the longest is 5.8 s: 30 s of stereo float is 10 MB
 
 std::shared_ptr<const Clip> refuse(std::string* err, std::string why) {
     noteLimited("mp3-error", "mp3: " + why, 5000);

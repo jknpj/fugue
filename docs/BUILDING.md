@@ -252,7 +252,39 @@ cmake --build build/android --target fugue-android
 cmake --build build/android --target fugue-android_make_apk
 ```
 
-The APK is `build/android/app/android-build/fugue-android.apk`. Without further options this is a debug-deployment build,
+**Tracker music (MOD/S3M/XM/IT) on Android.** The configure line above ends in `-DFUGUE_OPENMPT=OFF`: that is an Android build
+*without tracker support* (the configure prints "Android build without tracker support"; the lobby's `.mod`/`.s3m`/`.xm`
+tracks stay silent). To include them, build Fugue's own libopenmpt first. It must be this one: the stock vcpkg `libopenmpt` port
+depends on mpg123 (LGPL-2.1), which cannot be linked statically into the app. The overlay in `packaging/android/vcpkg/`
+builds libopenmpt 0.8.7 with zlib only (no mpg123, libogg or libvorbis; MP3- and Vorbis-compressed module samples and `.mo3`
+use the decoders bundled in OpenMPT's source tree: minimp3 and stb_vorbis) and drops a marker file the configure checks:
+
+```bash
+# <vcpkg> = your vcpkg checkout (with ANDROID_NDK_HOME set to the NDK); <src> = this repository; <deps> = any directory
+<vcpkg>/vcpkg install libopenmpt:arm64-android-rel \
+  --overlay-ports=<src>/packaging/android/vcpkg/ports \
+  --overlay-triplets=<src>/packaging/android/vcpkg/triplets \
+  --x-install-root=<deps>
+# (if libopenmpt is already installed there from an older port-version: vcpkg remove libopenmpt:arm64-android-rel ... first)
+```
+
+Then add to the configure line (replacing `-DFUGUE_OPENMPT=OFF`):
+
+```bash
+  -DFUGUE_OPENMPT=ON \
+  -DOPENMPT_INCLUDE_DIR=<deps>/arm64-android-rel/include \
+  -DOPENMPT_LIBRARY=<deps>/arm64-android-rel/lib/libopenmpt.a \
+  -DFUGUE_OPENMPT_LINK_LIBS=z
+```
+
+Do not put `<deps>` itself on `CMAKE_PREFIX_PATH` (it also contains a static `libz.a` that `find_package(ZLIB)` would then
+prefer over Android's own). The configure **stops with an error** if the library it found is not the overlay build (no
+`share/libopenmpt/fugue-overlay.txt`, or a `libopenmpt.pc` that names mpg123), and also if it runs in vcpkg manifest mode
+(`vcpkg.json`, which lists libopenmpt) without `-DVCPKG_OVERLAY_PORTS=<src>/packaging/android/vcpkg/ports`. The result links
+libopenmpt statically (`readelf --needed` shows no libopenmpt/libmpg123); its BSD-3-Clause and the bundled minimp3 (CC0) notices
+ship in `assets/media/`. Without a vcpkg root, `-DFUGUE_OPENMPT=OFF` is always available.
+
+The APK is ``build/android/app/android-build/fugue-android.apk``. Without further options this is a debug-deployment build,
 signed with the Android debug key (fine for your own device and for `adb install`). Delete
 `build/android/app/android-build` before packaging again if you changed Java or resource files.
 

@@ -58,6 +58,31 @@ private slots:
         QCOMPARE(sniff(span(reservedVersion)), std::string());
         QCOMPARE(sniff(span(reservedLayer)), std::string());
     }
+    // 0xff 0xe_ / 0xff 0xf_ is not enough: AAC ADTS streams, files with a reserved bitrate or sample-rate index, and plain
+    // binaries that happen to start that way must not be taken for MP3.
+    void binariesThatLookLikeMp3ButAreNotAreNotSniffedAsMp3() {
+        const std::vector<Bytes> notMp3 = {
+            {0xff, 0xf1, 0x50, 0x80, 0x02, 0x1f, 0xfc},  // AAC ADTS (MPEG-4): layer bits 00
+            {0xff, 0xf9, 0x50, 0x80, 0x02, 0x1f, 0xfc},  // AAC ADTS (MPEG-2)
+            {0xff, 0xfb, 0xf0, 0x00, 0x00, 0x00},        // bitrate index 1111 is reserved
+            {0xff, 0xfb, 0x9c, 0x00, 0x00, 0x00},        // sample-rate index 11 is reserved
+            {0xff, 0xe0, 0x90, 0x00, 0x00, 0x00},        // layer 00
+            {0xff, 0xe8, 0x90, 0x00, 0x00, 0x00},        // version 01
+            {0xff, 0xfa},                                // too short to be a frame header
+        };
+        for (const Bytes& b : notMp3) QVERIFY2(sniff(span(b)).empty(), qPrintable(QString::number(b[1], 16)));
+        const Bytes ok = {0xff, 0xfb, 0x90, 0x00, 0, 0, 0, 0};  // MPEG-1 layer III, 128 kbit/s, 44.1 kHz
+        QCOMPARE(sniff(span(ok)), std::string("mp3"));
+        const Bytes freeFormat = {0xff, 0xfb, 0x00, 0x00, 0, 0, 0, 0};  // bitrate index 0 (free format) is legal
+        QCOMPARE(sniff(span(freeFormat)), std::string("mp3"));
+        // A refused one is "unsupported / unrecognised", whatever the build.
+        std::string err;
+        bool unsupported = false;
+        Bytes adts = notMp3[0];
+        adts.resize(2000, 0x55);
+        QVERIFY(!decode(span(adts), &err, &unsupported));
+        QVERIFY(unsupported);
+    }
     void stereoToneDecodesToPcm() {
         NEEDS_MP3();
         const Bytes b = readBytes(dataFile("tone.mp3"));
@@ -146,16 +171,16 @@ private slots:
     void sizeAndDurationAreBounded() {
         NEEDS_MP3();
         const Bytes tone = readBytes(dataFile("tone.mp3"));
-        // 100 s: concatenated streams decode, and are refused because they would not fit the clip budget.
+        // 40 s of concatenated streams: refused (the limit is 30 s).
         Bytes longer;
-        for (int i = 0; i < 100; i++) longer.insert(longer.end(), tone.begin(), tone.end());
-        QVERIFY(longer.size() < (size_t(4) << 20));
+        for (int i = 0; i < 40; i++) longer.insert(longer.end(), tone.begin(), tone.end());
+        QVERIFY(longer.size() < (size_t(1) << 20));
         std::string err;
         bool unsupported = true;
         QVERIFY(!decode(span(longer), &err, &unsupported));
         QVERIFY2(err.find("longer than") != std::string::npos, err.c_str());
         QVERIFY(!unsupported);
-        Bytes huge((size_t(4) << 20) + 1, 0);
+        Bytes huge((size_t(1) << 20) + 1, 0);
         huge[0] = 0xff;
         huge[1] = 0xfb;
         QVERIFY(!decode(span(huge), &err, &unsupported));

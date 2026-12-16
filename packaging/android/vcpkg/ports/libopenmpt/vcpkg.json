@@ -1,8 +1,8 @@
 {
   "name": "libopenmpt",
   "version": "0.8.7",
-  "port-version": 2,
-  "description": "libopenmpt for Fugue (Android overlay): module decoder without mpg123, libogg and libvorbis.",
+  "port-version": 3,
+  "description": "libopenmpt for Fugue (Android overlay): module decoder without mpg123, libogg and libvorbis (bundled minimp3 and stb_vorbis for compressed samples).",
   "homepage": "https://openmpt.org/",
   "license": "BSD-3-Clause",
   "dependencies": [

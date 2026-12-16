@@ -150,7 +150,27 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
   (`packaging/android/vcpkg/ports/libopenmpt`, triplet `packaging/android/vcpkg/triplets/arm64-android-rel.cmake`) that builds
   libopenmpt 0.8.7 **without mpg123 (LGPL-2.1), libogg and libvorbis**: MOD/S3M/XM/IT and the other tracker formats play, MP3- and
   Vorbis-compressed module samples and `.mo3` do not. The only other dependency is the Android system's zlib. Its BSD-3-Clause
-  text ships in the app as `assets/media/libopenmpt-LICENSE.txt`.
+  text ships in the app as `assets/media/libopenmpt-LICENSE.txt`. That build bundles minimp3 (CC0) and stb_vorbis (public domain /
+  MIT, as above) from OpenMPT's own source tree, so MP3- and Vorbis-compressed module samples and `.mo3` do play there; the minimp3
+  CC0 text is appended to `assets/media/libopenmpt-LICENSE.txt` (and, in the vcpkg port, to its `copyright` file).
+  (On Android the stb_vorbis symbols libopenmpt needs are resolved to Fugue's own stb_vorbis build: `audio/stb_vorbis_impl.cpp` also compiles the push-data API there.)
+  The overlay installs a marker file and the Android configure refuses any other libopenmpt (see `docs/BUILDING.md`).
+  **The desktop packages are different, and are not changed by the Android work**:
+  * **Windows package** (`packaging/windows/package.ps1`, the `vcpkg.json` manifest and the stock libopenmpt port): libopenmpt is a
+    DLL beside the executable and depends on **mpg123 (LGPL-2.1)**, libogg, libvorbis and libvorbisfile (BSD-3-Clause) and zlib, all
+    dynamically linked as separate DLLs that can be replaced. `package.ps1` copies every DLL of the dependency tree into `bin/`
+    and each port's `copyright` file into `licenses/<port>/copyright` (`licenses/mpg123/` has the LGPL text,
+    `licenses/libopenmpt/`, `licenses/libogg/`, `licenses/libvorbis/`, `licenses/zlib/` the others), next to this file.
+  * **AppImage** (`packaging/appimage/build.sh`): the distribution's libopenmpt (`libopenmpt-dev`), bundled by linuxdeploy with the
+    shared libraries it needs; that distribution's libopenmpt is linked against libmpg123, libvorbis, libvorbisfile and libogg, so the
+    same LGPL-2.1 (mpg123) situation applies, dynamically linked. The script does not currently add those libraries' copyright
+    texts to the AppImage.
+  * **Flatpak**: libopenmpt is built from the release tarball with `--without-mpg123 --without-vorbis --without-vorbisfile`
+    (`packaging/flatpak/io.github.toomykins.Fugue.yml`): no LGPL code.
+  * **macOS** (CI): Homebrew's libopenmpt dylib, bundled by `macdeployqt` with its dependencies (Homebrew builds it against mpg123,
+    libvorbis and libogg): dynamically linked LGPL-2.1 (mpg123) as for the AppImage; the bundle does not currently carry those texts.
+  The MP3 decoder (dr_mp3) and the MIDI synth are compiled into every desktop build and need no separate library.
+
 ## Other files worth knowing about
 
 * `pager/dsargv.h` reproduces the observable behaviour of DreamSeeker's command-line parsing; it contains no BYOND

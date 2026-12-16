@@ -1,6 +1,8 @@
 # Fugue overlay of the vcpkg libopenmpt port: the same library WITHOUT mpg123 (LGPL-2.1: it could not be statically linked into
-# the Android app under Fugue's licence) and without libogg/libvorbis. Only MP3- and Vorbis-compressed module samples and
-# .mo3 are lost; MOD/S3M/XM/IT and the rest play.
+# the Android app under Fugue's licence) and without the system libogg/libvorbis. MP3- and Vorbis-compressed module samples and
+# .mo3 are decoded by the decoders bundled in OpenMPT's own source tree instead: minimp3 (CC0) and stb_vorbis (public domain /
+# MIT); there is no LGPL code in this build. install(): share/libopenmpt/fugue-overlay.txt is the marker audio/CMakeLists.txt
+# requires on Android.
 cmake_minimum_required(VERSION 3.9)
 project(libopenmpt)
 
@@ -20,6 +22,7 @@ list(FILTER HEADERS EXCLUDE REGEX "_impl\\.hpp$|_internal\\.h$")
 include_directories(
   .
   src
+  include
   build/svn_version
   libopenmpt
   common
@@ -39,6 +42,7 @@ file(GLOB_RECURSE SOURCES
   libopenmpt/libopenmpt_cxx.cpp
   libopenmpt/libopenmpt_ext_impl.cpp
   libopenmpt/libopenmpt_impl.cpp
+  include/minimp3/minimp3.c
 )
 
 set(CMAKE_CXX_STANDARD 17)
@@ -48,7 +52,7 @@ add_library(libopenmpt ${SOURCES})
 set_target_properties(libopenmpt PROPERTIES OUTPUT_NAME openmpt)
 
 target_compile_definitions(libopenmpt PRIVATE
-  -DMPT_WITH_ZLIB -DMPT_BUILD_VCPKG
+  -DMPT_WITH_ZLIB -DMPT_WITH_MINIMP3 -DMPT_WITH_STBVORBIS -DMPT_BUILD_VCPKG
   -DLIBOPENMPT_BUILD
 )
 

@@ -60,7 +60,10 @@ void Mixer::start(Voice& v, const Cmd& c) {
     v.cmd = c;
     v.seq = ++seq_;
     v.step = freqStep(c.clip.get(), c.frequency, rate_);
-    v.pos = v.step < 0 && !c.clip->streamed() ? double(c.clip->frames()) - 1 : 0;
+    // A reversed voice starts at the end of what it will play: a looping clip with a cut loop point (MIDI) ends there, not at the tail.
+    const Clip& clip = *c.clip;
+    const bool cutLoop = c.repeat == kRepeatLoop && clip.loopFrames > 0 && clip.loopFrames < clip.frames();
+    v.pos = v.step < 0 && !clip.streamed() ? double(cutLoop ? clip.loopFrames : clip.frames()) - 1 : 0;
     v.back = v.done = false;
     v.stream.reset();
     if (c.clip->streamed()) v.stream = c.clip->open(c.repeat != kRepeatNone);  // null if it will not load: done at once
@@ -242,6 +245,7 @@ void Mixer::renderVoice(Voice& v, float* out, size_t frames) {
         }
         // Linear interpolation.
         size_t a = std::min(size_t(std::max(0.0, v.pos)), n - 1), b = std::min(a + 1, n - 1);
+        if (looping && double(a + 1) >= loopEnd) b = 0;  // the frame after the last of a loop is its first, not the tail's
         double f = v.pos - double(a);
         double l, r;
         if (c.channels == 1) {
