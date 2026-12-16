@@ -1,5 +1,7 @@
 // Android-only persistent diagnostics. Everything here is Android app-target only; desktop builds exclude it.
 #include "app/androiddiag.h"
+#include "app/androidexit.h"
+#include "shell/exitinfo.h"
 #include "account/store.h"
 #include "shell/logredact.h"
 #include "fugue_version.h"
@@ -487,7 +489,14 @@ void androidDiagFinish(int rc) {
     std::fflush(stderr);
 }
 
-bool androidDiagPreviousRunCrashed(const QString&) { return g_previousRunCrashed; }
+bool androidDiagPreviousRunCrashed(const QString&) {
+    return g_previousRunCrashed || shell::exitinfo::previousRunEndedAbnormally(androidExitInfo());
+}
+
+QString androidDiagPreviousRunReason() {
+    const shell::exitinfo::Info& info = androidExitInfo();
+    return shell::exitinfo::previousRunEndedAbnormally(info) ? info.records.first().reason : QString();
+}
 
 namespace {
 QMutex g_knownMutex;
@@ -506,6 +515,19 @@ QString androidDiagReadTail(const QString& stateDir, int maxLines) {
     const int appLines = maxLines * 3 / 4;
     const int sessionLines = maxLines - appLines;
     QString out;
+    // The previous run first (what a bug report needs when the app died): the platform's exit record, then the tail of the
+    // previous run's own log. The current run follows, as before.
+    out += shell::exitinfo::formatSection(androidExitInfo(), QDateTime::currentMSecsSinceEpoch());
+    {
+        QFile lf(androidDiagLogPath(stateDir));
+        QString whole;
+        if (lf.open(QIODevice::ReadOnly)) {
+            const qint64 sz = lf.size();
+            if (sz > 1024 * 1024) lf.seek(sz - 1024 * 1024);  // two runs fit in this; the log rotates at 1 MB anyway
+            whole = QString::fromUtf8(lf.readAll());
+        }
+        out += shell::exitinfo::previousRunSection(whole, shell::exitinfo::kPreviousRunLines);
+    }
     out += readFugueLogCrashAware(androidDiagLogPath(stateDir), appLines, 600);
     out += readTailLabeled(QDir(stateDir).filePath(QStringLiteral("session.log")), QStringLiteral("session.log"),
                            sessionLines);

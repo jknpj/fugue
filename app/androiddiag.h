@@ -22,8 +22,11 @@ void androidDiagDumpMaps(const char* label);
 void androidDiagFinish(int rc);
 
 QString androidDiagLogPath(const QString& stateDir);
-// True when the last run section in fugue.log contains a CRASH/TERMINATE marker.
+// True when the previous run ended unexpectedly: its section of fugue.log has a CRASH/TERMINATE marker, or (Android 11+) the
+// platform's exit record for the previous process says CRASH, CRASH_NATIVE, ANR, LOW_MEMORY, SIGNALED, ...
 bool androidDiagPreviousRunCrashed(const QString& stateDir);
+// The exit reason behind that (CRASH_NATIVE, ...), or an empty string when only our own marker said so / nothing did.
+QString androidDiagPreviousRunReason();
 // Tail of fugue.log + <stateDir>/session.log, labeled and capped to ~maxLines lines.
 // Records an account spelling (key as typed, hub-spelled key, ckey) so Logs/Copy redact it literally everywhere.
 void androidDiagAddKnownAccount(const QString& account);

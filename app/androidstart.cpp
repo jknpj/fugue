@@ -100,8 +100,12 @@ public:
         layout->addLayout(header);
 
         if (androidDiagPreviousRunCrashed(stateDir_)) {
-            auto* crashNote =
-                new QLabel(QStringLiteral("Previous run ended unexpectedly - tap Logs and Copy to share it"), content);
+            // The platform's reason (CRASH_NATIVE, ANR, LOW_MEMORY, SIGNALED, ...) when Android 11+ named one; the Logs text it
+            // points to now carries the previous run (exit reason, trace excerpt, the tail of its log).
+            const QString why = androidDiagPreviousRunReason();
+            auto* crashNote = new QLabel(why.isEmpty() ? QStringLiteral("Previous run ended unexpectedly - tap Logs, then Copy to share it")
+                                                       : QStringLiteral("Previous run ended unexpectedly (%1) - tap Logs, then Copy to share it").arg(why),
+                                         content);
             crashNote->setWordWrap(true);
             crashNote->setStyleSheet(QStringLiteral("color: #b00020;"));
             layout->addWidget(crashNote);

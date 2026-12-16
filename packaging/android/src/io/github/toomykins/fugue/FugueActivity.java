@@ -2,11 +2,14 @@ package io.github.toomykins.fugue;
 
 import android.content.res.Configuration;
 import android.media.AudioManager;
+import android.os.Build;
 import android.os.Bundle;
+import android.util.Log;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.Window;
+import android.window.OnBackInvokedDispatcher;
 
 import org.qtproject.qt.android.bindings.QtActivity;
 
@@ -30,6 +33,7 @@ public class FugueActivity extends QtActivity {
         // The hardware volume keys control the media stream the game's audio plays on.
         setVolumeControlStream(AudioManager.STREAM_MUSIC);
         FugueGamepadInput.install(getApplicationContext());
+        registerBackCallbackIfEnabled();
         FugueImeInsets.install(this);
         applyFullscreenNow();
         scheduleFullscreenReapply();
@@ -68,11 +72,43 @@ public class FugueActivity extends QtActivity {
 
     private boolean mBackConsumed;
 
-    /** Back closes the topmost browser popup sheet (through the player-close path); with none open it is untouched. */
+    /**
+     * Back / gesture-back. Native code decides (app/backdecision.h): it closes the topmost browser popup sheet, cancels an open
+     * "Disconnect and quit?" confirmation, or, on the game screen, opens that confirmation instead of ending the session. Only
+     * when it declines (the start dialog: nothing connected) does Back reach the default, which finishes the activity.
+     *
+     * <p>Which path delivers Back depends on predictive back. The manifest sets android:enableOnBackInvokedCallback="false" and
+     * targetSdk is 34, and Android 16 enforces predictive back only for targetSdk 36+, so Back arrives as KEYCODE_BACK /
+     * onBackPressed (gesture-back included) and this override is the handler. If a future build opts in (the application flag is
+     * true), the OnBackInvokedCallback registered in {@link #registerBackCallbackIfEnabled} takes over and calls the same code.
+     */
     @Override
     public void onBackPressed() {
+        handleBack();
+    }
+
+    private void handleBack() {
         if (FugueGamepadInput.backPressed()) return;
         super.onBackPressed();
+    }
+
+    /** The API-33 types live here, so this class verifies and loads on API 28-32 devices (minSdk 28). */
+    private static final class PredictiveBack {
+        static void register(FugueActivity a) {
+            a.getOnBackInvokedDispatcher().registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, a::handleBack);
+        }
+    }
+
+    /** Predictive-back ready: registered only when the platform will actually deliver Back through it (API 33+ and opted in). */
+    private void registerBackCallbackIfEnabled() {
+        boolean enabled = false;
+        try {
+            enabled = Build.VERSION.SDK_INT >= 33 && getResources().getBoolean(R.bool.fugue_predictive_back);
+        } catch (Throwable ignored) {
+        }
+        if (enabled) PredictiveBack.register(this);
+        Log.i("Fugue", "back: path=" + (enabled ? "OnBackInvokedCallback (predictive back opted in)"
+                : "legacy onBackPressed/KEYCODE_BACK (enableOnBackInvokedCallback=false, targetSdk 34)"));
     }
 
     @Override

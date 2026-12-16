@@ -54,6 +54,7 @@
 #include <QMessageBox>
 #include <QStandardPaths>
 #include "app/androidaudio.h"
+#include "app/androidback.h"
 #include "app/androidgamepad.h"
 #include "app/androiddiag.h"
 #include "app/androidscale.h"
@@ -926,6 +927,7 @@ int clientMain(int argc, char** argv) {  // called by app/launcher.cpp's main() 
     fugue::app::androidFillWindow(&win, "shown");
     fugue::app::androidWatchIme(&win);
     fugue::app::androidKeepFullscreen(&win);
+    fugue::app::androidBackSetGameWindow(&win);  // Back now asks "Disconnect and quit?" instead of finishing the activity
     fugue::app::androidKeepWindowFilled(&win);
     fugue::app::startAndroidGamepad(&filt, &win);
 #else

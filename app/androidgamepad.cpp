@@ -1,4 +1,5 @@
 #include "app/androidgamepad.h"
+#include "app/androidback.h"
 
 #ifdef Q_OS_ANDROID
 #include <QElapsedTimer>
@@ -348,12 +349,7 @@ void postToGamepad(Fn&& fn) {
 jboolean JNICALL jniHasOpenPopup(JNIEnv*, jclass) { return shell::androidHasOpenPopup() ? JNI_TRUE : JNI_FALSE; }
 
 // Android UI thread: only decides and queues. The close itself (closedByPlayer -> on-close) runs on the Qt GUI thread.
-jboolean JNICALL jniBackPressed(JNIEnv*, jclass) {
-    if (!shell::androidHasOpenPopup()) return JNI_FALSE;
-    QMetaObject::invokeMethod(
-        qApp, [] { shell::androidCloseTopPopupByPlayer("back"); }, Qt::QueuedConnection);
-    return JNI_TRUE;
-}
+jboolean JNICALL jniBackPressed(JNIEnv*, jclass) { return androidBackHandle() ? JNI_TRUE : JNI_FALSE; }
 
 void JNICALL jniConnected(JNIEnv* env, jclass, jint deviceId, jstring name) {
     const QString n = jstringToQString(env, name);
