@@ -282,7 +282,8 @@ std::unique_ptr<Sink> openSink(const std::string& specIn, int rate, std::string*
         if (auto s = openWindowsSink(rate, &why)) return s;
         why += " - running SILENT";
 #elif defined(__ANDROID__)
-        why = "no Android audio sink yet - running SILENT";
+        if (auto s = openAndroidSink(rate, &why)) return s;
+        why = "AAudio: " + why + " - running SILENT";
 #else
         std::string all;
         for (const auto& argv : execPlayers(rate)) {

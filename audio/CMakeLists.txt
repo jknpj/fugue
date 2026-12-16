@@ -4,6 +4,9 @@ if(APPLE)
   target_link_libraries(fugue_audio PUBLIC ${AUDIOTOOLBOX_FRAMEWORK})
 elseif(WIN32)
   target_link_libraries(fugue_audio PUBLIC winmm)
+elseif(ANDROID)
+  # AAudio output (androidsink.cpp); log is NDK's liblog, kept explicit.
+  target_link_libraries(fugue_audio PUBLIC aaudio log)
 endif()
 # Tracker modules (MOD/S3M/XM/IT, audio/module.cpp) play through libopenmpt, found with pkg-config ("libopenmpt").
 #   AUTO (default): used when found; otherwise modules are refused with a warning.

@@ -53,6 +53,7 @@
 #ifdef Q_OS_ANDROID
 #include <QMessageBox>
 #include <QStandardPaths>
+#include "app/androidaudio.h"
 #include "app/androidgamepad.h"
 #include "app/androiddiag.h"
 #include "app/androidscale.h"
@@ -916,6 +917,7 @@ int clientMain(int argc, char** argv) {  // called by app/launcher.cpp's main() 
     });
 
 #ifdef Q_OS_ANDROID
+    fugue::app::androidInstallAudio();  // before the SessionWorker builds its audio::Player
     fugue::app::androidDiagCheckpoint(QStringLiteral("[android] SkinWindow: showing"));
     // The SkinWindow is shown in Qt::WindowFullScreen and stays there: Qt's Android window calls showFullScreen (bars
     // hidden, cutout shortEdges, geometry = whole display) on every show/raise of such a window and showNormal (bars

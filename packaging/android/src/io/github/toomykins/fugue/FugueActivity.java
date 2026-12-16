@@ -1,6 +1,7 @@
 package io.github.toomykins.fugue;
 
 import android.content.res.Configuration;
+import android.media.AudioManager;
 import android.os.Bundle;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
@@ -26,6 +27,8 @@ public class FugueActivity extends QtActivity {
     public void onCreate(Bundle savedInstanceState) {
         setTheme(R.style.FugueTheme);
         super.onCreate(savedInstanceState);
+        // The hardware volume keys control the media stream the game's audio plays on.
+        setVolumeControlStream(AudioManager.STREAM_MUSIC);
         FugueGamepadInput.install(getApplicationContext());
         FugueImeInsets.install(this);
         applyFullscreenNow();
