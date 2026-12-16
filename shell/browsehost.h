@@ -103,6 +103,7 @@ public:
     // Android popup sheets: re-clamp/raise every open sheet inside the SkinWindow client area after a resize,
     // orientation change or skin rebuild; close the topmost visible sheet through the player-close path.
     void layoutPopups();
+    void raisePopups();  // visible sheets back above skin contents (end of SkinWindow::apply)
     bool closeTopPopupByPlayer(const char* why);
     bool hasOpenPopup() const;
 #endif

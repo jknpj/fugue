@@ -887,6 +887,11 @@ void SkinWindow::apply(const skin::SkinSnapshot& s) {
     updateTitle();
     // Popup visibility/title writes follow the same immutable property snapshot.
     if (host_) host_->syncPopupProps(s.props);
+#ifdef Q_OS_ANDROID
+    // Last: the splitter handles and runtime BROWSER/MAP panes above were raised, which would put them over a popup
+    // sheet (and take its touches). Sheets go back on top of the skin contents.
+    if (host_) host_->raisePopups();
+#endif
 }
 
 void SkinWindow::setSkinIcon(const QString& name, const QByteArray& bytes) {

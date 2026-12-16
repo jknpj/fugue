@@ -1247,6 +1247,13 @@ void BrowseHost::layoutPopups() {
     }
 }
 
+void BrowseHost::raisePopups() {
+    // Keep the sheets' relative order: raise bottom-to-top (children are in stacking order). Visible ones only.
+    const auto sheets = anchor_->findChildren<PopupWidget*>(QString(), Qt::FindDirectChildrenOnly);
+    for (PopupWidget* w : sheets)
+        if (w->isVisible()) w->raise();
+}
+
 bool BrowseHost::hasOpenPopup() const {
     for (auto it = slots_.constBegin(); it != slots_.constEnd(); ++it)
         if (it->popup && it->popup->isVisible()) return true;
