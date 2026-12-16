@@ -18,33 +18,323 @@
 #endif
 #include <QWidget>
 #include <cstdio>
+#ifdef Q_OS_ANDROID
+#include <QColor>
+#include <QFont>
+#include <QHideEvent>
+#include <QKeyEvent>
+#include <QPointer>
+#include <cstring>
+#include <QHBoxLayout>
+#include <QLabel>
+#include <QPalette>
+#include <QSizePolicy>
+#include <QToolButton>
+#include <atomic>
+#include "shell/androidpopups.h"
+#include "shell/popupgeometry.h"
+#include "shell/skinwindow.h"
+#endif
 
 namespace fugue::shell {
 
 namespace {
 constexpr int kPopupW = 480, kPopupH = 600;  // stock DreamSeeker's default size for a browse window
+#ifdef Q_OS_ANDROID
+constexpr int kAndroidPopupHeaderH = 44;  // logical px (dp): also the close button touch target
+constexpr int kAndroidPopupMargin = 8;    // logical px kept between the sheet and the client edges
+constexpr int kAndroidPopupClosePx = 44;
+std::atomic<int> gAndroidVisibleSheets{0};  // sheets currently shown, readable from the Android UI thread
+
+static popupgeometry::Rect androidClientRect(QWidget* anchor) {
+    if (auto* sw = dynamic_cast<SkinWindow*>(anchor)) {
+        const QRect r = sw->clientWidgetRect();
+        return {r.x(), r.y(), r.width(), r.height()};
+    }
+    if (!anchor) return {};
+    return {0, 0, anchor->width(), anchor->height()};
+}
+static void logAndroidPopup(const QString& line) {
+    std::fprintf(stderr, "[browser-android] %s\n", line.toUtf8().constData());
+}
+static QString androidRectStr(const popupgeometry::Rect& r) {
+    return QStringLiteral("%1,%2,%3x%4").arg(r.x).arg(r.y).arg(r.w).arg(r.h);
+}
+static popupgeometry::Rect androidPhysicalRect(const popupgeometry::Rect& r, double dpr) {
+    const double d = dpr > 0.0 ? dpr : 1.0;
+    return {int(std::lround(r.x * d)), int(std::lround(r.y * d)), int(std::lround(r.w * d)),
+            int(std::lround(r.h * d))};
+}
+#endif
 
 class PopupWidget : public QWidget {
     Q_OBJECT
 public:
-    using QWidget::QWidget;
+#ifdef Q_OS_ANDROID
+    // Android popup sheet: a child of the SkinWindow client area (not a free top-level window), with its own header
+    // and reachable close button, clamped inside the client rect.
+    PopupWidget(QWidget* anchor, Qt::WindowFlags flags);
+    ~PopupWidget() override {
+        if (counted_) --gAndroidVisibleSheets;
+    }
+    QWidget* contentParent() const { return content_; }
+    void addContent(QWidget* w);
+    void setHeaderTitle(const QString& t);
+    QSize contentSize() const;
+    void setInitialDeviceGeometry(int requestedDeviceW, int requestedDeviceH, bool posSet, int posDeviceX,
+                                  int posDeviceY, const popupgeometry::Rect& client, double dpr, int fallbackW,
+                                  int fallbackH, popupgeometry::Geometry* out = nullptr);
+    void setDesiredContentSize(int w, int h);
+    void moveLogical(int x, int y);
+    void relayout();
+    bool requestCloseByPlayer();
+#else
+    explicit PopupWidget(QWidget* parent, Qt::WindowFlags flags = Qt::Widget) : QWidget(parent, flags) {}
+#endif
 signals:
     void closedByPlayer();
     void placed(int x, int y);  // the frame's top-left after a show or move
 protected:
-    void closeEvent(QCloseEvent* e) override {
-        emit closedByPlayer();
-        e->accept();
-    }
-    void moveEvent(QMoveEvent* e) override {
-        QWidget::moveEvent(e);
-        if (isVisible()) emit placed(frameGeometry().x(), frameGeometry().y());
-    }
-    void showEvent(QShowEvent* e) override {
-        QWidget::showEvent(e);
-        emit placed(frameGeometry().x(), frameGeometry().y());
-    }
+#ifdef Q_OS_ANDROID
+    void hideEvent(QHideEvent* e) override;
+    void keyPressEvent(QKeyEvent* e) override;
+    void changeEvent(QEvent* e) override;
+#endif
+    void closeEvent(QCloseEvent* e) override;
+    void moveEvent(QMoveEvent* e) override;
+    void showEvent(QShowEvent* e) override;
+private:
+#ifdef Q_OS_ANDROID
+    QWidget* header_ = nullptr;
+    QLabel* title_ = nullptr;
+    QToolButton* closeButton_ = nullptr;
+    QWidget* content_ = nullptr;
+    QVBoxLayout* contentLayout_ = nullptr;
+    int desiredW_ = 0;
+    int desiredH_ = 0;
+    bool posSet_ = false;
+    int prefX_ = 0, prefY_ = 0;
+    bool closeRequested_ = false;
+    bool counted_ = false;
+    void applyGeometry(const popupgeometry::Geometry& g, const char* why);
+#endif
 };
+
+#ifdef Q_OS_ANDROID
+PopupWidget::PopupWidget(QWidget* anchor, Qt::WindowFlags)
+    : QWidget(anchor) {
+    setObjectName("androidPopupSheet");
+    setWindowFlags(Qt::Widget);  // child sheet inside SkinWindow, never a separate top-level window
+    setAttribute(Qt::WA_StyledBackground, true);
+    setAutoFillBackground(true);
+    QPalette pal = palette();
+    pal.setColor(QPalette::Window, QColor(15, 20, 28));
+    setPalette(pal);
+    setFocusPolicy(Qt::StrongFocus);
+
+    header_ = new QWidget(this);
+    header_->setObjectName("androidPopupHeader");
+    header_->setAttribute(Qt::WA_StyledBackground, true);
+    header_->setAutoFillBackground(true);
+    header_->setFixedHeight(kAndroidPopupHeaderH);
+    QPalette hp = header_->palette();
+    hp.setColor(QPalette::Window, QColor(26, 34, 46));
+    header_->setPalette(hp);
+    auto* hl = new QHBoxLayout(header_);
+    hl->setContentsMargins(8, 0, 0, 0);
+    hl->setSpacing(4);
+    title_ = new QLabel(header_);
+    title_->setObjectName("androidPopupTitle");
+    title_->setTextFormat(Qt::PlainText);
+    title_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    title_->setMinimumWidth(0);
+    QPalette tp = title_->palette();
+    tp.setColor(QPalette::WindowText, QColor(242, 246, 250));
+    title_->setPalette(tp);
+    hl->addWidget(title_, 1);
+    closeButton_ = new QToolButton(header_);
+    closeButton_->setObjectName("androidPopupClose");
+    closeButton_->setText(QStringLiteral("\u2715"));
+    closeButton_->setToolTip(QStringLiteral("Close"));
+    closeButton_->setAccessibleName(QStringLiteral("Close window"));
+    closeButton_->setFocusPolicy(Qt::NoFocus);
+    closeButton_->setAutoRepeat(false);
+    closeButton_->setFixedSize(kAndroidPopupClosePx, kAndroidPopupClosePx);
+    QFont cf = closeButton_->font();
+    cf.setPixelSize(20);
+    cf.setBold(true);
+    closeButton_->setFont(cf);
+    closeButton_->setStyleSheet(QStringLiteral(
+        "QToolButton { color: #f2f6fa; background-color: #2c3646; border: 1px solid rgba(255, 255, 255, 120);"
+        " border-radius: 8px; } QToolButton:pressed { background-color: #4678b4; }"));
+    hl->addWidget(closeButton_, 0);
+    connect(closeButton_, &QToolButton::clicked, this, [this] { requestCloseByPlayer(); });
+
+    auto* v = new QVBoxLayout(this);
+    v->setContentsMargins(0, 0, 0, 0);
+    v->setSpacing(0);
+    v->addWidget(header_, 0);
+    content_ = new QWidget(this);
+    content_->setObjectName("androidPopupContent");
+    contentLayout_ = new QVBoxLayout(content_);
+    contentLayout_->setContentsMargins(0, 0, 0, 0);
+    contentLayout_->setSpacing(0);
+    v->addWidget(content_, 1);
+}
+void PopupWidget::addContent(QWidget* w) {
+    if (w && contentLayout_) contentLayout_->addWidget(w);
+}
+void PopupWidget::setHeaderTitle(const QString& t) {
+    if (title_) title_->setText(t.isEmpty() ? QStringLiteral(" ") : t);
+}
+QSize PopupWidget::contentSize() const { return QSize(width(), std::max(0, height() - kAndroidPopupHeaderH)); }
+void PopupWidget::setInitialDeviceGeometry(int requestedDeviceW, int requestedDeviceH, bool posSet, int posDeviceX,
+                                           int posDeviceY, const popupgeometry::Rect& client, double dpr,
+                                           int fallbackW, int fallbackH, popupgeometry::Geometry* out) {
+    popupgeometry::Request req;
+    req.requestedDeviceW = requestedDeviceW;
+    req.requestedDeviceH = requestedDeviceH;
+    req.fallbackLogicalW = fallbackW;
+    req.fallbackLogicalH = fallbackH;
+    req.posSet = posSet;
+    req.posDeviceX = posDeviceX;
+    req.posDeviceY = posDeviceY;
+    req.client = client;
+    req.dpr = dpr > 0.0 ? dpr : 1.0;
+    req.headerHeight = kAndroidPopupHeaderH;
+    req.margin = kAndroidPopupMargin;
+    const popupgeometry::Geometry g = popupgeometry::compute(req);
+    desiredW_ = g.desiredContentW;
+    desiredH_ = g.desiredContentH;
+    posSet_ = posSet;
+    prefX_ = g.sheet.x;
+    prefY_ = g.sheet.y;
+    applyGeometry(g, "open");
+    if (out) *out = g;
+}
+void PopupWidget::setDesiredContentSize(int w, int h) {
+    desiredW_ = std::max(1, w);
+    desiredH_ = std::max(1, h);
+    relayout();
+}
+void PopupWidget::moveLogical(int x, int y) {
+    posSet_ = true;
+    prefX_ = x;
+    prefY_ = y;
+    relayout();
+}
+void PopupWidget::applyGeometry(const popupgeometry::Geometry& g, const char* why) {
+    const QRect target(g.sheet.x, g.sheet.y, g.sheet.w, g.sheet.h);
+    if (geometry() == target) return;
+    setGeometry(target);
+    if (QWidget* anchor = parentWidget(); anchor && why && std::strcmp(why, "relayout") == 0) {
+        double dpr = anchor->devicePixelRatioF();
+        if (!(dpr > 0.0)) dpr = 1.0;
+        const auto client = androidClientRect(anchor);
+        const QString line =
+            QStringLiteral("popup geometry name=%1 why=%2 desiredLogical=%3x%4 dpr=%5 sheetLogical=%6 "
+                           "contentLogical=%7 clientLogical=%8 sheetPhys=%9")
+                .arg(property("fugueControl").toString())
+                .arg(QString::fromLatin1(why))
+                .arg(g.desiredContentW)
+                .arg(g.desiredContentH)
+                .arg(dpr, 0, 'f', 3)
+                .arg(androidRectStr(g.sheet))
+                .arg(androidRectStr(g.content))
+                .arg(androidRectStr(client))
+                .arg(androidRectStr(androidPhysicalRect(g.sheet, dpr)));
+        logAndroidPopup(line);
+    }
+}
+void PopupWidget::relayout() {
+    QWidget* anchor = parentWidget();
+    if (!anchor) return;
+    double dpr = anchor->devicePixelRatioF();
+    if (!(dpr > 0.0)) dpr = 1.0;
+    const auto client = androidClientRect(anchor);
+    const int w = desiredW_ > 0 ? desiredW_ : kPopupW;
+    const int h = desiredH_ > 0 ? desiredH_ : kPopupH;
+    const popupgeometry::Geometry g = popupgeometry::computeLogical(
+        w, h, posSet_, prefX_, prefY_, client, kAndroidPopupHeaderH, kAndroidPopupMargin);
+    if (posSet_) {
+        prefX_ = g.sheet.x;
+        prefY_ = g.sheet.y;
+    }
+    applyGeometry(g, "relayout");
+}
+bool PopupWidget::requestCloseByPlayer() {
+    if (closeRequested_) return false;
+    closeRequested_ = true;
+    emit closedByPlayer();
+    return true;
+}
+#endif
+
+void PopupWidget::closeEvent(QCloseEvent* e) {
+#ifdef Q_OS_ANDROID
+    if (!closeRequested_) {
+        closeRequested_ = true;
+        emit closedByPlayer();
+    }
+#else
+    emit closedByPlayer();
+#endif
+    e->accept();
+}
+void PopupWidget::moveEvent(QMoveEvent* e) {
+    QWidget::moveEvent(e);
+#ifdef Q_OS_ANDROID
+    if (isVisible()) emit placed(pos().x(), pos().y());
+#else
+    if (isVisible()) emit placed(frameGeometry().x(), frameGeometry().y());
+#endif
+}
+void PopupWidget::showEvent(QShowEvent* e) {
+    QWidget::showEvent(e);
+#ifdef Q_OS_ANDROID
+    if (!counted_) {
+        counted_ = true;
+        ++gAndroidVisibleSheets;
+    }
+    closeRequested_ = false;
+    relayout();
+    raise();
+    emit placed(pos().x(), pos().y());
+#else
+    emit placed(frameGeometry().x(), frameGeometry().y());
+#endif
+}
+
+#ifdef Q_OS_ANDROID
+void PopupWidget::hideEvent(QHideEvent* e) {
+    QWidget::hideEvent(e);
+    if (counted_) {
+        counted_ = false;
+        --gAndroidVisibleSheets;
+    }
+}
+void PopupWidget::keyPressEvent(QKeyEvent* e) {
+    if (e->key() == Qt::Key_Escape || e->key() == Qt::Key_Back) {
+        e->accept();
+        requestCloseByPlayer();
+        return;
+    }
+    QWidget::keyPressEvent(e);
+}
+void PopupWidget::changeEvent(QEvent* e) {
+    QWidget::changeEvent(e);
+    if (e->type() == QEvent::WindowTitleChange && title_) setHeaderTitle(windowTitle().trimmed());
+}
+#endif
+
+#ifdef Q_OS_ANDROID
+namespace {
+QList<QPointer<BrowseHost>>& androidHosts() {
+    static QList<QPointer<BrowseHost>> hosts;
+    return hosts;
+}
+}  // namespace
+#endif
 
 #define LOGB(...) std::fprintf(stderr, "[browse] " __VA_ARGS__)
 }  // namespace
@@ -63,6 +353,9 @@ void BrowseHost::setStorageDir(const QString& dir) {
 }
 
 BrowseHost::BrowseHost(QWidget* anchor, QObject* parent) : QObject(parent), anchor_(anchor) {
+#ifdef Q_OS_ANDROID
+    androidHosts().append(QPointer<BrowseHost>(this));
+#endif
 #if FUGUE_HTML_WEBENGINE
     if (!gStorageDir.isEmpty() && QDir().mkpath(gStorageDir)) {
         // One client at a time per storage directory: Chromium's stores do not take two processes.
@@ -110,6 +403,9 @@ BrowseHost::BrowseHost(QWidget* anchor, QObject* parent) : QObject(parent), anch
 }
 
 BrowseHost::~BrowseHost() {
+#ifdef Q_OS_ANDROID
+    androidHosts().removeAll(QPointer<BrowseHost>(this));
+#endif
     // Every popup this host made, including one close() only hid, must be gone before the profile.
     for (auto it = slots_.begin(); it != slots_.end(); ++it)
         if (it->popup) it->popup->disconnect(this);
@@ -298,7 +594,15 @@ void BrowseHost::open(const QString& name0, const QString& params, const QString
         e.file = file;
         e.worldTitleWrite = e.worldVisibilityWrite = skinRevision;
         origin_->setPage(file, html);
-        if (p.w > 0 && p.h > 0) applyPopupProps(e, "size", QString("%1x%2").arg(p.w).arg(p.h));
+        if (p.w > 0 && p.h > 0) {
+#ifdef Q_OS_ANDROID
+            // browse() size= is device px; applyPopupProps takes logical.
+            const qreal d = e.popup->devicePixelRatioF() > 0.0 ? e.popup->devicePixelRatioF() : 1.0;
+            applyPopupProps(e, "size", QString("%1x%2").arg(qRound(p.w / d)).arg(qRound(p.h / d)));
+#else
+            applyPopupProps(e, "size", QString("%1x%2").arg(p.w).arg(p.h));
+#endif
+        }
         e.pane->openFile(file);
         e.popup->show();
         e.popup->raise();
@@ -318,16 +622,46 @@ void BrowseHost::open(const QString& name0, const QString& params, const QString
     // Until its page says otherwise a popup has no title, not its window id: stock DreamSeeker answers "" for
     // winget(p1, "title"). A browse() `title=` option is applied as the window's own parameter.
     setPopupTitle(w, QString::fromStdString(p.extra.count("title") ? p.extra.at("title") : std::string()).trimmed());
+    int W = p.w > 0 ? p.w : kPopupW, H = p.h > 0 ? p.h : kPopupH;
+#ifdef Q_OS_ANDROID
+    s.pane = makePane(w->contentParent());
+    s.pane->name = name;
+    w->addContent(s.pane);
+    s.popup = w;
+    {
+        // Device-px size=/pos= -> logical exactly once, clamped inside the skin client (shell/popupgeometry.h).
+        double dpr = anchor_->devicePixelRatioF();
+        if (!(dpr > 0.0)) dpr = 1.0;
+        popupgeometry::Geometry g;
+        w->setInitialDeviceGeometry(p.w, p.h, p.posSet, p.x, p.y, androidClientRect(anchor_), dpr, kPopupW, kPopupH, &g);
+        logAndroidPopup(QStringLiteral("popup geometry name=%1 why=open requestedDevice=%2x%3 pos=%4 dpr=%5 "
+                                       "desiredLogical=%6x%7 sheetLogical=%8 contentLogical=%9 clientLogical=%10 "
+                                       "titlebar=%11")
+                            .arg(name)
+                            .arg(p.w)
+                            .arg(p.h)
+                            .arg(p.posSet ? QStringLiteral("%1,%2").arg(p.x).arg(p.y) : QStringLiteral("unset"))
+                            .arg(dpr, 0, 'f', 3)
+                            .arg(g.desiredContentW)
+                            .arg(g.desiredContentH)
+                            .arg(androidRectStr(g.sheet))
+                            .arg(androidRectStr(g.content))
+                            .arg(androidRectStr(androidClientRect(anchor_)))
+                            .arg(p.hasTitlebar()));
+        W = g.sheet.w;
+        H = g.sheet.h;
+    }
+#else
     auto* lay = new QVBoxLayout(w);
     lay->setContentsMargins(0, 0, 0, 0);
     s.pane = makePane(w);
     s.pane->name = name;
     lay->addWidget(s.pane);
     s.popup = w;
-    int W = p.w > 0 ? p.w : kPopupW, H = p.h > 0 ? p.h : kPopupH;
     w->resize(W, H);
     if (!p.resizable()) w->setFixedSize(W, H);  // can_resize=0 pins min and max
     if (p.posSet) w->move(p.x, p.y);
+#endif
     // The page title and a world winset of `title` both set the title bar; the last writer wins.
 #if FUGUE_HTML_WEBENGINE
     connect(s.pane->page(), &QWebEnginePage::titleChanged, w, [this, w, name, pg = s.pane->page()](const QString& t) {
@@ -371,6 +705,7 @@ void BrowseHost::open(const QString& name0, const QString& params, const QString
         auto i = slots_.find(name);
         if (i != slots_.end()) {
             origin_->removePage(i->file);
+            i->popup->hide();  // gone from the screen now, not at the next event-loop turn
             i->popup->deleteLater();
             slots_.erase(i);
         }
@@ -662,10 +997,14 @@ QJsonObject BrowseHost::wingetObject(const QString& id, const QString& propSpec)
     auto it = slots_.constFind(id);
     if (it != slots_.constEnd() && it->popup) {
         QWidget* w = it->popup;
+        QSize reported = w->size();
+#ifdef Q_OS_ANDROID
+        reported = static_cast<PopupWidget*>(w)->contentSize();  // size= names the content, not the sheet header
+#endif
         QJsonObject all{{"pos", QJsonObject{{"x", qRound(w->pos().x() * w->devicePixelRatioF())},
                                             {"y", qRound(w->pos().y() * w->devicePixelRatioF())}}},
-                        {"size", QJsonObject{{"x", qRound(w->width() * w->devicePixelRatioF())},
-                                             {"y", qRound(w->height() * w->devicePixelRatioF())}}},
+                        {"size", QJsonObject{{"x", qRound(reported.width() * w->devicePixelRatioF())},
+                                             {"y", qRound(reported.height() * w->devicePixelRatioF())}}},
                         {"is-visible", w->isVisible()},
                         {"titlebar", it->p.hasTitlebar()},
                         {"can-resize", it->p.resizable()},
@@ -711,6 +1050,24 @@ void BrowseHost::syncPopupProps(const skin::PropStore& props) {
 void BrowseHost::applyPopupProps(Slot& s, const QString& prop, const QString& val, quint64 throughRevision) {
     QWidget* w = s.popup;
     if (!w) return;
+#ifdef Q_OS_ANDROID
+    // Values arrive in logical px (applyWinset already divided the page's device px by the DPR once).
+    auto* sheet = static_cast<PopupWidget*>(w);
+    if (prop == "size") {
+        model::BrowseParams q = model::parseBrowseParams("size=" + val.toStdString());
+        if (q.w > 0 && q.h > 0) sheet->setDesiredContentSize(q.w, q.h);
+        return;
+    }
+    if (prop == "pos") {
+        model::BrowseParams q = model::parseBrowseParams("pos=" + val.toStdString());
+        if (q.posSet) sheet->moveLogical(q.x, q.y);
+        return;
+    }
+    if (prop == "can-resize") {
+        s.p.canResize = !(val == "false" || val == "0");
+        return;
+    }
+#endif
     if (prop == "size") {
         model::BrowseParams q = model::parseBrowseParams("size=" + val.toStdString());
         if (q.w > 0 && q.h > 0) {
@@ -882,6 +1239,44 @@ QString BrowseHost::handleCall(BrowserPane* from, const model::ByondUrl& u) {
     return js;
 }
 
+#ifdef Q_OS_ANDROID
+void BrowseHost::layoutPopups() {
+    for (PopupWidget* w : anchor_->findChildren<PopupWidget*>(QString(), Qt::FindDirectChildrenOnly)) {
+        w->relayout();
+        if (w->isVisible()) w->raise();
+    }
+}
+
+bool BrowseHost::hasOpenPopup() const {
+    for (auto it = slots_.constBegin(); it != slots_.constEnd(); ++it)
+        if (it->popup && it->popup->isVisible()) return true;
+    return false;
+}
+
+bool BrowseHost::closeTopPopupByPlayer(const char* why) {
+    // The anchor's children are in stacking order, the last one on top.
+    const auto sheets = anchor_->findChildren<PopupWidget*>(QString(), Qt::FindDirectChildrenOnly);
+    for (int i = sheets.size() - 1; i >= 0; --i) {
+        PopupWidget* w = sheets[i];
+        if (!w->isVisible()) continue;
+        logAndroidPopup(QStringLiteral("close top popup name=%1 via=%2")
+                            .arg(w->property("fugueControl").toString(), QString::fromLatin1(why)));
+        return w->requestCloseByPlayer();
+    }
+    return false;
+}
+
+bool androidHasOpenPopup() { return gAndroidVisibleSheets.load() > 0; }
+
+bool androidCloseTopPopupByPlayer(const char* why) {
+    auto& hosts = androidHosts();
+    for (int i = hosts.size() - 1; i >= 0; --i) {
+        BrowseHost* h = hosts[i];
+        if (h && h->closeTopPopupByPlayer(why)) return true;
+    }
+    return false;
+}
+#endif
 }  // namespace fugue::shell
 
 #include "browsehost.moc"

@@ -1043,7 +1043,12 @@ void SkinWindow::syncFromLive() {
         syncing_ = false;
         return;
     }
-    if (s.fileId != builtFileId_) rebuild(s);
+    if (s.fileId != builtFileId_) {
+        rebuild(s);
+#ifdef Q_OS_ANDROID
+        host_->layoutPopups();
+#endif
+    }
     // The menu bar and the status bar come first: their heights come off the client area the layout is measured in.
     int before = chromeHeight();
     rebuildMenu(s.menu);
@@ -1309,6 +1314,9 @@ void SkinWindow::resizeEvent(QResizeEvent* e) {
     if (!live_->loaded()) return;
     live_->setClient(width(), std::max(0, height() - chromeHeight()));
     syncFromLive();
+#ifdef Q_OS_ANDROID
+    host_->layoutPopups();
+#endif
 }
 
 // The map pane is shown once the map has a picture, since stock runs the pane's on-show only from then on: a skin whose

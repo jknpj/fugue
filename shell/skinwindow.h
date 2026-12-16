@@ -60,6 +60,7 @@ public:
     // Parses (into the live skin) and builds. Returns "" or the parse error (the previous skin stays).
     QString loadSkin(const std::string& dmf);
     bool hasSkin() const { return live_->loaded(); }
+    QRect clientWidgetRect() const { return QRect(0, menuBarHeight(), width(), std::max(0, height() - chromeHeight())); }
     // The window size that gives the skin its designed client area (menu bar and status strip included), or the client
     // area a winset of the main window's size has asked for since the skin was built: stock opens the skin at the size
     // a world sets in Login() (516.1689).

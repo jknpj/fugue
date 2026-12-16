@@ -163,6 +163,25 @@ public final class FugueGamepadInput {
         return true;
     }
 
+    /** True when a browser popup sheet is open: native queues its close on the Qt GUI thread and Back is consumed. */
+    static boolean backPressed() {
+        try {
+            return nativeBackPressed();
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    static boolean hasOpenPopup() {
+        try {
+            return nativeHasOpenPopup();
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    private static native boolean nativeBackPressed();
+    private static native boolean nativeHasOpenPopup();
     private static native void nativeOnGamepadConnected(int deviceId, String name);
     private static native void nativeOnGamepadDisconnected(int deviceId);
     private static native void nativeOnGamepadKey(int deviceId, int keyCode, int action);

@@ -20,6 +20,7 @@
 #include <mutex>
 #include <utility>
 #include "app/androiddiag.h"
+#include "shell/androidpopups.h"
 #include "shell/focusfilter.h"
 #include "shell/gamepadmap.h"
 #include "shell/mapwidget.h"
@@ -344,6 +345,16 @@ void postToGamepad(Fn&& fn) {
         Qt::QueuedConnection);
 }
 
+jboolean JNICALL jniHasOpenPopup(JNIEnv*, jclass) { return shell::androidHasOpenPopup() ? JNI_TRUE : JNI_FALSE; }
+
+// Android UI thread: only decides and queues. The close itself (closedByPlayer -> on-close) runs on the Qt GUI thread.
+jboolean JNICALL jniBackPressed(JNIEnv*, jclass) {
+    if (!shell::androidHasOpenPopup()) return JNI_FALSE;
+    QMetaObject::invokeMethod(
+        qApp, [] { shell::androidCloseTopPopupByPlayer("back"); }, Qt::QueuedConnection);
+    return JNI_TRUE;
+}
+
 void JNICALL jniConnected(JNIEnv* env, jclass, jint deviceId, jstring name) {
     const QString n = jstringToQString(env, name);
     postToGamepad([deviceId, n](AndroidGamepad* g) { g->onConnected(int(deviceId), n); });
@@ -367,6 +378,8 @@ void JNICALL jniMotion(JNIEnv*, jclass, jint deviceId, jfloat lx, jfloat ly, jfl
 }
 
 const JNINativeMethod kNativeMethods[] = {
+    {const_cast<char*>("nativeBackPressed"), const_cast<char*>("()Z"), reinterpret_cast<void*>(jniBackPressed)},
+    {const_cast<char*>("nativeHasOpenPopup"), const_cast<char*>("()Z"), reinterpret_cast<void*>(jniHasOpenPopup)},
     {const_cast<char*>("nativeOnGamepadConnected"), const_cast<char*>("(ILjava/lang/String;)V"),
      reinterpret_cast<void*>(jniConnected)},
     {const_cast<char*>("nativeOnGamepadDisconnected"), const_cast<char*>("(I)V"),

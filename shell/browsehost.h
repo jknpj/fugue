@@ -23,6 +23,7 @@
 #include <QObject>
 #include <QPointer>
 #include <QSet>
+#include <QStringList>
 #include <QUrl>
 #include <functional>
 #include <memory>
@@ -98,6 +99,13 @@ public:
     QJsonObject wingetObject(const QString& id, const QString& props) const;
     // One byond:// URL from a page, already parsed. Returns the JS the pane should evaluate ("" = none).
     QString handleCall(BrowserPane* from, const model::ByondUrl& u);
+#ifdef Q_OS_ANDROID
+    // Android popup sheets: re-clamp/raise every open sheet inside the SkinWindow client area after a resize,
+    // orientation change or skin rebuild; close the topmost visible sheet through the player-close path.
+    void layoutPopups();
+    bool closeTopPopupByPlayer(const char* why);
+    bool hasOpenPopup() const;
+#endif
 
 signals:
     void byondLink(const QUrl& url);                // a Topic for the world
@@ -160,6 +168,8 @@ private:
     QHash<QString, QString> hub_;
     QString hubPath_;
     QSet<QString> dropLogged_;
+#ifdef Q_OS_ANDROID
+#endif
 #if !FUGUE_HTML_WEBENGINE
     QHash<QString, QString> openHtml_;  // HTML backend none: window -> html for HeadlessAcks::collect
 #endif

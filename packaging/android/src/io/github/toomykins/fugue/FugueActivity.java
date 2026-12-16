@@ -61,8 +61,29 @@ public class FugueActivity extends QtActivity {
         scheduleFullscreenReapply();
     }
 
+    private boolean mBackConsumed;
+
+    /** Back closes the topmost browser popup sheet (through the player-close path); with none open it is untouched. */
+    @Override
+    public void onBackPressed() {
+        if (FugueGamepadInput.backPressed()) return;
+        super.onBackPressed();
+    }
+
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
+        if (event.getKeyCode() == KeyEvent.KEYCODE_BACK) {
+            if (event.getAction() == KeyEvent.ACTION_DOWN) {
+                if (FugueGamepadInput.hasOpenPopup()) {
+                    mBackConsumed = true;
+                    return true;
+                }
+            } else if (event.getAction() == KeyEvent.ACTION_UP && mBackConsumed) {
+                mBackConsumed = false;
+                FugueGamepadInput.backPressed();
+                return true;
+            }
+        }
         if (FugueGamepadInput.handleKeyEvent(event)) return true;
         return super.dispatchKeyEvent(event);
     }
