@@ -601,6 +601,10 @@ void BrowserPane::nativeExternalLink(const QString& url, bool gesture) {
                    .arg(paneId_)
                    .arg(gesture ? 1 : 0)
                    .arg(url.left(kLogUrlMax)));
+    if (u.isLocalFile() || url.startsWith(QLatin1String("file:"), Qt::CaseInsensitive)) {
+        logBrowser(QStringLiteral("pane=%1 refused local file link").arg(paneId_));  // never hand a file to the viewer intent
+        return;
+    }
     static QElapsedTimer lastOpen;
     if (gesture && (!lastOpen.isValid() || lastOpen.elapsed() > 1000)) {
         lastOpen.restart();

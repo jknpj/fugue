@@ -25,6 +25,8 @@ QString androidDiagLogPath(const QString& stateDir);
 // True when the last run section in fugue.log contains a CRASH/TERMINATE marker.
 bool androidDiagPreviousRunCrashed(const QString& stateDir);
 // Tail of fugue.log + <stateDir>/session.log, labeled and capped to ~maxLines lines.
+// Records an account spelling (key as typed, hub-spelled key, ckey) so Logs/Copy redact it literally everywhere.
+void androidDiagAddKnownAccount(const QString& account);
 QString androidDiagReadTail(const QString& stateDir, int maxLines = 400);
 
 }  // namespace fugue::app

@@ -243,6 +243,7 @@ int clientMain(int argc, char** argv) {  // called by app/launcher.cpp's main() 
         if (stateDir.isEmpty()) stateDir = QDir::homePath() + "/.fugue";
         fugue::app::androidDiagCheckpoint(QStringLiteral("[android] start dialog: showing (stateDir=%1)").arg(stateDir));
         const fugue::app::AndroidStartResult start = fugue::app::runAndroidStartDialog(stateDir);
+        fugue::app::androidDiagAddKnownAccount(QString::fromStdString(start.account));
         fugue::app::androidDiagCheckpoint(
             QStringLiteral("[android] start dialog returned action=%1 target=%2 account=%3 keyTxt=%4")
                 .arg(int(start.action))
@@ -347,6 +348,8 @@ int clientMain(int argc, char** argv) {  // called by app/launcher.cpp's main() 
 #endif
     fugue::pager::AccountDecision ad = fugue::pager::decideAccount(areq);
 #ifdef Q_OS_ANDROID
+    fugue::app::androidDiagAddKnownAccount(QString::fromStdString(areq.account));
+    fugue::app::androidDiagAddKnownAccount(QString::fromStdString(ad.account));
     fugue::app::androidDiagCheckpoint(
         QStringLiteral("[android] decideAccount result kind=%1 account=%2 reason=%3")
             .arg(int(ad.kind))
@@ -878,7 +881,17 @@ int clientMain(int argc, char** argv) {  // called by app/launcher.cpp's main() 
     (void)openLink;
 #endif
     QObject::connect(&win, &fugue::shell::SkinWindow::worldLink, &win, [&](const QString& u) { followWorld(u); });
-    QObject::connect(&worker, &SessionWorker::externalLink, &win, [](const QString& u) {
+    QObject::connect(&worker, &SessionWorker::externalLink, &win, [&win](const QString& u) {
+#ifdef Q_OS_ANDROID
+        // Defense in depth: a server-supplied file:// URL would be handed to the app's FileProvider-backed viewer intent.
+        if (QUrl(u, QUrl::TolerantMode).isLocalFile() || u.startsWith(QLatin1String("file:"), Qt::CaseInsensitive)) {
+            std::fprintf(stderr, "[app] refused file:// external link %s\n", u.left(120).toUtf8().constData());
+            win.appendChat({QStringLiteral("<font color=\"red\">Blocked: this server tried to open a local file.</font>")});
+            return;
+        }
+#else
+        (void)win;
+#endif
         if (!QDesktopServices::openUrl(QUrl(u, QUrl::TolerantMode)))
             std::fprintf(stderr, "[app] no handler opened %s\n", u.left(200).toUtf8().constData());
     });

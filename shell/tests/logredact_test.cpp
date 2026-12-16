@@ -49,7 +49,45 @@ private slots:
         QCOMPARE(redactLine("7f1234560000-7f1234570000 r-xp 00000000 fd:01 1234 /system/lib64/libc.so"),
                  QString("<memory map line omitted>"));
     }
-    void wholeLogHasNoteAndIsLineStable() {
+    void spacedAndQuotedKeys() {
+        QCOMPARE(redactLine("decideAccount: accountGiven=1 account=John Doe playerLaunch=0"),
+                 QString("decideAccount: accountGiven=1 account=<account> playerLaunch=0"));
+        QCOMPARE(redactLine("account=\"John Doe\" keyTxt=<set>"), QString("account=<account> keyTxt=<set>"));
+        QCOMPARE(redactLine("decideAccount result kind=2 account=John Doe reason=ok"),
+                 QString("decideAccount result kind=2 account=<account> reason=ok"));
+        QCOMPARE(redactLine("start account=John Doe"), QString("start account=<account>"));
+        QCOMPARE(redactLine("(account=jknpj, target=x)"), QString("(account=<account>, target=x)"));
+    }
+    void failureReasons() {
+        QCOMPARE(redactLine("[app] decideAccount failed: no cached identity for John Doe (no record); run the pager's -login once"),
+                 QString("[app] decideAccount failed: no cached identity for <account> (no record); run the pager's -login once"));
+        QCOMPARE(redactLine("reason=no cached identity for jknpj (x)"), QString("reason=no cached identity for <account> (x)"));
+        QCOMPARE(redactLine("signed-in account John Doe has no usable identity (bad): a guest"),
+                 QString("signed-in account <account> has no usable identity (bad): a guest"));
+        QCOMPARE(redactLine("signed-in account jknpj has no usable identity (bad): a guest"),
+                 QString("signed-in account <account> has no usable identity (bad): a guest"));
+    }
+    void secretTerminators() {
+        const QString s = "0123456789abcdef0123456789abcdef";
+        for (const QString& end : {QString("?x=1"), QString("#top"), QString("\""), QString("'"), QString(")"), QString("")})
+            QCOMPARE(redactLine("u http://127.0.0.1:1/" + s + end), QString("u http://127.0.0.1:1/<secret>" + end));
+        // 33 hex is not the secret
+        QCOMPARE(redactLine("/0123456789abcdef0123456789abcdef0"), QString("/0123456789abcdef0123456789abcdef0"));
+    }
+    void knownAccountLiterals() {
+        const QStringList known{"John Doe", "jknpj"};
+        const auto k = expandKnownAccounts(known);
+        QCOMPARE(redactLine("hello JOHN DOE and john_doe and johndoe and JkNpJ", k),
+                 QString("hello <account> and <account> and <account> and <account>"));
+        QCOMPARE(redactLine("path /data/john doe/x", k), QString("path /data/<account>/x"));
+        // short names are ignored, crash frames survive
+        QCOMPARE(redactLine("ab ab", expandKnownAccounts({"ab"})), QString("ab ab"));
+        const QString frame = "#03 pc 000000000012ab34  /data/app/lib/libfugue-android_arm64-v8a.so (BrowseHost::open+120)";
+        QCOMPARE(redactLine(frame, k), frame);
+        const QString out = redactLog("zzz John Doe zzz\n=== CRASH ===", known);
+        QVERIFY(!out.contains("John Doe"));
+        QVERIFY(out.contains("=== CRASH ==="));
+    }    void wholeLogHasNoteAndIsLineStable() {
         const QString in = "a account=x\nkeep\n=== CRASH ===";
         const QString out = redactLog(in);
         QVERIFY(out.startsWith(note() + "\n"));

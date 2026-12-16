@@ -4,6 +4,11 @@
 #include "shell/logredact.h"
 #include "fugue_version.h"
 #include <QDateTime>
+#include <QMutex>
+#include <QMutexLocker>
+#include <QSettings>
+#include <QStringList>
+#include "account/keyblock.h"
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -484,6 +489,18 @@ void androidDiagFinish(int rc) {
 
 bool androidDiagPreviousRunCrashed(const QString&) { return g_previousRunCrashed; }
 
+namespace {
+QMutex g_knownMutex;
+QStringList g_knownAccounts;
+}  // namespace
+
+void androidDiagAddKnownAccount(const QString& account) {
+    const QString a = account.trimmed();
+    if (a.isEmpty()) return;
+    QMutexLocker lock(&g_knownMutex);
+    if (!g_knownAccounts.contains(a)) g_knownAccounts << a;
+}
+
 QString androidDiagReadTail(const QString& stateDir, int maxLines) {
     if (maxLines < 20) maxLines = 20;
     const int appLines = maxLines * 3 / 4;
@@ -494,7 +511,19 @@ QString androidDiagReadTail(const QString& stateDir, int maxLines) {
                            sessionLines);
     // maps.log (memory layout) is deliberately never read here; it stays on disk for local debugging only.
     // The viewer and Copy share this text, so it is redacted once, here (shell/logredact.h).
-    return shell::logredact::redactLog(out);
+    // Known accounts: whatever this run recorded, the saved sign-in (settings.ini) and the key.txt names.
+    QStringList known;
+    {
+        QMutexLocker lock(&g_knownMutex);
+        known = g_knownAccounts;
+    }
+    known << QSettings(QDir(stateDir).filePath(QStringLiteral("settings.ini")), QSettings::IniFormat)
+                 .value(QStringLiteral("account"))
+                 .toString();
+    QFile kf(QDir(stateDir).filePath(QStringLiteral("key.txt")));
+    if (kf.open(QIODevice::ReadOnly))
+        for (const std::string& n : account::keyNames(kf.readAll().toStdString())) known << QString::fromStdString(n);
+    return shell::logredact::redactLog(out, known);
 }
 
 }  // namespace fugue::app
