@@ -1,6 +1,7 @@
 // Android-only persistent diagnostics. Everything here is Android app-target only; desktop builds exclude it.
 #include "app/androiddiag.h"
 #include "account/store.h"
+#include "shell/logredact.h"
 #include "fugue_version.h"
 #include <QDateTime>
 #include <QDir>
@@ -491,7 +492,9 @@ QString androidDiagReadTail(const QString& stateDir, int maxLines) {
     out += readFugueLogCrashAware(androidDiagLogPath(stateDir), appLines, 600);
     out += readTailLabeled(QDir(stateDir).filePath(QStringLiteral("session.log")), QStringLiteral("session.log"),
                            sessionLines);
-    return out;
+    // maps.log (memory layout) is deliberately never read here; it stays on disk for local debugging only.
+    // The viewer and Copy share this text, so it is redacted once, here (shell/logredact.h).
+    return shell::logredact::redactLog(out);
 }
 
 }  // namespace fugue::app
