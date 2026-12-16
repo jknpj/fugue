@@ -302,8 +302,11 @@ static int tml_parsemessage(tml_message** f, struct tml_parser* p)
 
 	if (p->message_array_size == p->message_count)
 	{
-		//start allocated memory size of message array at 64, double each time until 8192, then add 1024 entries until done
-		p->message_array_size += (!p->message_array_size ? 64 : (p->message_array_size > 4096 ? 1024 : p->message_array_size));
+		// FUGUE PATCH: upstream doubles up to 8192 entries and then adds 1024 per realloc: each realloc may copy the whole
+		// array, so a large hostile file (hundreds of thousands of events) cost O(n^2) copying. Double every time, and refuse
+		// a size that would overflow the byte count.
+		if (p->message_array_size > 0x3fffffff / (int)sizeof(tml_message) / 2) { TML_ERROR("Out of memory"); return -1; }
+		p->message_array_size += (!p->message_array_size ? 64 : p->message_array_size);
 		// FUGUE PATCH: keep the old array when the realloc fails (upstream stored NULL in *f while message_count stayed > 0,
 		// and the caller then indexed through it).
 		{ tml_message* grown = (tml_message*)TML_REALLOC(*f, p->message_array_size * sizeof(tml_message));
@@ -316,8 +319,12 @@ static int tml_parsemessage(tml_message** f, struct tml_parser* p)
 	if ((status == TML_SYSEX) || (status == TML_EOX)) //sysex
 	{
 		//sysex messages are not handled
-		p->buf += tml_readvariablelength(p);
-		if (p->buf > p->buf_end) { TML_WARN("Unexpected end of file"); p->buf = p->buf_end; return -1; }
+		// FUGUE PATCH: upstream added the variable length to the pointer first and compared afterwards. A length of -1 (the
+		// reader's error value) stepped the pointer BACK one byte, and a huge length formed a pointer past the end of the
+		// buffer (undefined behaviour, and it could wrap). The length is checked against the bytes that remain first.
+		{ int skip = tml_readvariablelength(p);
+		  if (skip < 0 || skip > (int)(p->buf_end - p->buf)) { TML_WARN("Unexpected end of file"); p->buf = p->buf_end; return -1; }
+		  p->buf += skip; }
 		evt->type = 0;
 	}
 	else if (status == 0xFF) //meta events
@@ -325,7 +332,9 @@ static int tml_parsemessage(tml_message** f, struct tml_parser* p)
 		int meta_type = tml_readbyte(p), buflen = tml_readvariablelength(p);
 		unsigned char* metadata = p->buf;
 		if (meta_type < 0) { TML_WARN("Unexpected end of file"); return -1; }
-		if (buflen > 0 && (p->buf += buflen) > p->buf_end) { TML_WARN("Unexpected end of file"); p->buf = p->buf_end; return -1; }
+		// FUGUE PATCH: same as the sysex skip: an invalid length (-1) was ignored, and the pointer was moved before it was checked.
+		if (buflen < 0 || buflen > (int)(p->buf_end - p->buf)) { TML_WARN("Unexpected end of file"); p->buf = p->buf_end; return -1; }
+		p->buf += buflen;
 
 		switch (meta_type)
 		{

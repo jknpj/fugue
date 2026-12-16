@@ -28,7 +28,10 @@ issue.
   2 GB before checking it against the input and passed an unchecked NULL to memcpy; the track is now read in 64 KiB steps
   and an allocation failure ends the load; (2) the header check `num_tracks <= 0 && division <= 0` is `||` (a division
   of 0 divided by zero later); (3) the tracks array allocation is checked; (4) a failed message-array realloc keeps the old
-  array instead of storing NULL. The unmodified original is at the URL above.
+  array instead of storing NULL; (5) the message array always doubles (upstream added 1024 entries per realloc past 8192, which copied
+  the array again and again: O(n^2) on a large file); (6) the sysex and meta-event length skips are checked against the bytes that
+  remain before the read pointer moves (upstream moved first: a length of -1 stepped the pointer back, a huge one formed a pointer
+  past the buffer). The unmodified original is at the URL above.
 * Both are compiled in `audio/midi.cpp` (MIDI playback, `FUGUE_MIDI`). Both licence texts also ship inside the Android app
   (`assets/midi/TinySoundFont-LICENSE.txt`, `assets/midi/TinyMidiLoader-LICENSE.txt`).
 ### FluidR3 Mono GM soundfont (a subset), Android asset

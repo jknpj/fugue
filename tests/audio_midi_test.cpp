@@ -41,7 +41,8 @@ ByteSpan span(const Bytes& b) { return ByteSpan(b.data(), b.size()); }
 std::string sf2() { return dataFile("test.sf2").toStdString(); }
 
 // A Standard MIDI File, format 0, 480 ticks per quarter at 120 bpm (960 ticks per second).
-Bytes smf(const std::vector<std::pair<unsigned, std::vector<uint8_t>>>& events) {
+// endTick (0 = right after the last event) places the end-of-track marker later: a rest the song ends on.
+Bytes smf(const std::vector<std::pair<unsigned, std::vector<uint8_t>>>& events, unsigned endTick = 0) {
     Bytes trk = {0x00, 0xff, 0x51, 0x03, 0x07, 0xa1, 0x20};
     unsigned last = 0;
     for (const auto& e : events) {
@@ -54,7 +55,15 @@ Bytes smf(const std::vector<std::pair<unsigned, std::vector<uint8_t>>>& events) 
         while (n) trk.push_back(v[--n]);
         trk.insert(trk.end(), e.second.begin(), e.second.end());
     }
-    trk.insert(trk.end(), {0x00, 0xff, 0x2f, 0x00});
+    {
+        unsigned d = endTick > last ? endTick - last : 0;
+        uint8_t v[5];
+        int n = 0;
+        v[n++] = d & 0x7f;
+        while (d >>= 7) v[n++] = uint8_t((d & 0x7f) | 0x80);
+        while (n) trk.push_back(v[--n]);
+    }
+    trk.insert(trk.end(), {0xff, 0x2f, 0x00});
     Bytes o = {'M', 'T', 'h', 'd', 0, 0, 0, 6, 0, 0, 0, 1, 0x01, 0xe0, 'M', 'T', 'r', 'k'};
     for (int s = 24; s >= 0; s -= 8) o.push_back(uint8_t(trk.size() >> s));
     o.insert(o.end(), trk.begin(), trk.end());
@@ -477,6 +486,122 @@ private slots:
         qInfo("MIDI instrument notes %.1f dB vs Ogg instruments (piano %.1f, guitar %.1f) = %+.1f dB; vs sound effects %.1f / items %.1f = %+.1f dB",
               midi, piano, guitar, midi - (piano + guitar) / 2, sfx, items, midi - (sfx + items) / 2);
         QVERIFY(midi < 0 && piano < 0);
+    }
+    // ---- the end-of-track marker -------------------------------------------------------------------------------------
+    // vg's instrument notes carry an end marker 20 s after a 0.5 s note; a loop that ends on an intentional rest does too,
+    // but only a second or so out. The first is not music and is trimmed; the second is part of the song and kept.
+    void aShortRestAtTheEndIsKeptAndALoopedClipHonoursIt() {
+        NEEDS_MIDI();
+        setMidiSoundfontProvider([](std::string*) { return sf2(); });
+        const int rate = 48000;
+        // A4 for 0.5 s, then a 1 s rest (marker at 1.5 s).
+        const Bytes rest = smf({{0, {0xc0, 0}}, {0, {0x90, 69, 100}}, {480, {0x80, 69, 0}}}, 1440);
+        auto c = decode(span(rest), nullptr, nullptr, rate);
+        QVERIFY(c && !c->streamed());
+        QVERIFY2(c->frames() >= size_t(1.5 * rate), qPrintable(QString::number(c->frames())));
+        QVERIFY(c->frames() < size_t(2.0 * rate));
+        Mixer m(rate);
+        Cmd cmd;
+        cmd.channel = 1;
+        cmd.clip = c;
+        cmd.volume = 1;
+        cmd.repeat = kRepeatLoop;
+        m.apply(cmd);
+        std::vector<float> out(2 * size_t(rate) * 4);
+        for (size_t at = 0; at < size_t(rate) * 4; at += 1024)
+            m.render(out.data() + at * 2, std::min<size_t>(1024, size_t(rate) * 4 - at));
+        QVERIFY(peak(out, 4000, 20000) > 0.05f);                                            // the note
+        QVERIFY2(peak(out, size_t(rate * 0.9), size_t(rate * 1.4)) < 1e-3f, "the rest is silent");
+        // The second pass starts at the marker (1.5 s), not at the end of the note's ring-out.
+        QVERIFY2(peak(out, size_t(rate * 1.5) + 2000, size_t(rate * 1.5) + 20000) > 0.05f, "the loop restarts on the marker");
+    }
+    void aMarkerFarPastTheLastNoteIsTrimmed() {
+        NEEDS_MIDI();
+        setMidiSoundfontProvider([](std::string*) { return sf2(); });
+        const int rate = 48000;
+        const Bytes far20 = smf({{0, {0xc0, 0}}, {0, {0x90, 69, 100}}, {480, {0x80, 69, 0}}}, 20 * 960);  // vg's 20 s marker
+        auto c = decode(span(far20), nullptr, nullptr, rate);
+        QVERIFY(c && !c->streamed());
+        QVERIFY2(c->frames() < size_t(1.2 * rate), qPrintable(QString::number(c->frames())));
+        // The boundary: 2.0 s after the last note is a rest, 2.2 s is not.
+        const Bytes at2 = smf({{0, {0xc0, 0}}, {0, {0x90, 69, 100}}, {480, {0x80, 69, 0}}}, 480 + 1920);
+        const Bytes at22 = smf({{0, {0xc0, 0}}, {0, {0x90, 69, 100}}, {480, {0x80, 69, 0}}}, 480 + 2112);
+        auto kept = decode(span(at2), nullptr, nullptr, rate);
+        auto cut = decode(span(at22), nullptr, nullptr, rate);
+        QVERIFY(kept && cut);
+        QVERIFY2(kept->frames() >= size_t(2.5 * rate), qPrintable(QString::number(kept->frames())));
+        QVERIFY2(cut->frames() < size_t(1.2 * rate), qPrintable(QString::number(cut->frames())));
+    }
+    void aLongLoopedStreamRestartsOnTheKeptMarker() {
+        NEEDS_MIDI();
+        setMidiSoundfontProvider([](std::string*) { return sf2(); });
+        // A4 at 0 s and at 9 s (so the file streams), a 1 s rest after the last note: marker at 10.5 s.
+        const Bytes b = smf({{0, {0xc0, 0}}, {0, {0x90, 69, 100}}, {480, {0x80, 69, 0}}, {9 * 960, {0x90, 69, 100}},
+                             {9 * 960 + 480, {0x80, 69, 0}}},
+                            10 * 960 + 480);
+        auto c = decode(span(b));
+        QVERIFY(c && c->streamed());
+        auto s = c->open(true);
+        const int rate = 48000;
+        std::vector<float> out(2 * size_t(rate) * 12);
+        size_t got = 0;
+        while (got < size_t(rate) * 12) {
+            const size_t n = s->read(rate, std::min<size_t>(1000, size_t(rate) * 12 - got), out.data() + got * 2);
+            QVERIFY(n > 0);
+            got += n;
+        }
+        // The first note of the second pass begins at 10.5 s, not after the last note's release (~10.1 s + ring).
+        QVERIFY2(peak(out, size_t(rate * 10.05), size_t(rate * 10.45)) < 1e-3f, "the rest is silent");
+        QVERIFY2(peak(out, size_t(rate * 10.5) + 1000, size_t(rate * 10.5) + 12000) > 0.05f, "the loop restarts on the marker");
+    }
+
+    // ---- sysex / meta lengths ----------------------------------------------------------------------------------------
+    // tml advanced its read pointer by the length before comparing it to the end; a length of -1 stepped it back, and a
+    // huge one made a pointer past the buffer. Patched; none of these may crash or hang.
+    void sysexAndMetaLengthsAreCheckedBeforeTheyAreUsed() {
+        NEEDS_MIDI();
+        setMidiSoundfontProvider([](std::string*) { return sf2(); });
+        const std::vector<std::vector<uint8_t>> tails = {
+            {0x00, 0xf0, 0xff, 0xff, 0xff, 0x7f},                    // sysex of ~268 MB with nothing after it
+            {0x00, 0xf0, 0x80, 0x80, 0x80, 0x80, 0x01},              // an invalid (5-byte) variable length: -1
+            {0x00, 0xf7, 0x05, 0x01},                                // escape sysex longer than the input
+            {0x00, 0xff, 0x01, 0xff, 0xff, 0xff, 0x7f},              // a text meta event of ~268 MB
+            {0x00, 0xff, 0x7f, 0x80, 0x80, 0x80, 0x80, 0x01},        // a sequencer-specific meta with an invalid length
+            {0x00, 0xff, 0x2f, 0xff, 0xff, 0xff, 0x7f},              // end of track with a bad length
+            {0x00, 0xf0, 0x00, 0x00, 0x90, 0x45, 0x64},              // an empty sysex followed by music: a valid file
+        };
+        for (const auto& tail : tails) {
+            Bytes trk = {0x00, 0xc0, 0x00, 0x00, 0x90, 0x45, 0x64, 0x83, 0x60, 0x80, 0x45, 0x00};
+            trk.insert(trk.end(), tail.begin(), tail.end());
+            Bytes b = {'M', 'T', 'h', 'd', 0, 0, 0, 6, 0, 0, 0, 1, 0x01, 0xe0, 'M', 'T', 'r', 'k', 0, 0, 0, uint8_t(trk.size())};
+            b.insert(b.end(), trk.begin(), trk.end());
+            std::string err;
+            bool unsupported = true;
+            auto c = decode(span(b), &err, &unsupported);  // whether it is accepted is not the point: surviving it is
+            QVERIFY2(c || !unsupported, err.c_str());
+        }
+    }
+    // A big file of events: the message array grows by doubling (a patched upstream +1024 step copied it again and
+    // again). 150k notes is about 600 KB of MIDI: it parses in well under a second.
+    void aLargeFileParsesInLinearTime() {
+        NEEDS_MIDI();
+        setMidiSoundfontProvider([](std::string*) { return sf2(); });
+        Bytes trk;
+        for (int i = 0; i < 150000 && trk.size() < 700000; i++) {
+            trk.insert(trk.end(), {0x00, 0x90, uint8_t(40 + i % 40), 0x40});
+            if (i % 8 == 7) trk.insert(trk.end(), {0x01, 0x80, uint8_t(40 + i % 40), 0x00});
+        }
+        trk.insert(trk.end(), {0x00, 0xff, 0x2f, 0x00});
+        Bytes b = {'M', 'T', 'h', 'd', 0, 0, 0, 6, 0, 0, 0, 1, 0x01, 0xe0, 'M', 'T', 'r', 'k'};
+        for (int s = 24; s >= 0; s -= 8) b.push_back(uint8_t(trk.size() >> s));
+        b.insert(b.end(), trk.begin(), trk.end());
+        QVERIFY(b.size() > 400000 && b.size() <= kMidiMaxFileBytes);
+        QElapsedTimer t;
+        t.start();
+        std::string err;
+        auto c = decode(span(b), &err);  // short in time (all at ~0 s) so it pre-renders: just parse + render a burst
+        QVERIFY2(t.elapsed() < 20000, "parsing a big file must not be quadratic");
+        (void)c;
     }
     // The shipped font with the programs vg plays (skipped where the font is not in the tree).
     void shippedSoundfontPlaysVgInstruments() {

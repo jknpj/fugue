@@ -25,9 +25,10 @@ namespace fugue::audio {
 constexpr int kMidiRate = 44100;                    // default render rate when the caller does not say
 constexpr unsigned kMidiPreRenderMaxMs = 8000;      // longest file rendered to PCM (8 s = 3 MB of float stereo at 48 kHz)
 constexpr int kMidiTailMaxMs = 3000;                // release tail rendered after the last event
-constexpr size_t kMidiMaxFileBytes = size_t(8) << 20;
+constexpr size_t kMidiMaxFileBytes = size_t(1) << 20;  // vg's largest .mid is 46 KB
 constexpr unsigned kMidiMaxMusicMs = 20u * 60u * 1000u;
 constexpr int kMidiMaxEventsPerRead = 2048;
+constexpr unsigned kMidiEndRestMaxMs = 2000;  // a rest after the last note up to this long is part of the song
 constexpr int kFontRetryMaxTries = 6;
 
 // Returns the path of an SF2/SF3 file, or "" (with `why` set) when there is none.

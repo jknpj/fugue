@@ -112,7 +112,40 @@ private slots:
         QCOMPARE(p.stats().undecodable, 0);
 #endif
     }
-};
+    // A one-shot note that waited over 1.5 s in the MIDI queue is cached but not played (and not counted as played); a clip
+    // with `repeat` (music) always plays, however late. Both wait here behind a slow soundfont load.
+    void staleOneShotsAreDroppedButRepeatingClipsAlwaysPlay() {
+#if !FUGUE_HAVE_MIDI
+        QSKIP("built without FUGUE_MIDI");
+#else
+        setMidiSoundfontProvider([](std::string*) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1800));  // longer than the 1.5 s staleness limit
+            return dataFile("test.sf2").toStdString();
+        });
+        Player p("none");
+        const Bytes note = readBytes(dataFile("note.mid"));
+        SoundMsg looping = quiet();
+        looping.repeat = 1;
+        SoundMsg oneShot = quiet();
+        p.play(looping, 30, note, "looping");
+        p.play(oneShot, 31, note, "oneshot");
+        QTRY_VERIFY_WITH_TIMEOUT(p.hasClip(30) && p.hasClip(31), 8000);
+        QCOMPARE(p.stats().played, 1);                  // the dropped note is not counted
+        QCOMPARE(int(p.mixer().active()), 1);           // only the repeating clip is sounding
+        QVERIFY2(p.hasClip(31), "a dropped note is still cached for next time");
+        // Once the font is loaded a fresh one-shot is not stale and plays.
+        p.play(oneShot, 32, note, "fresh");
+        QTRY_VERIFY_WITH_TIMEOUT(p.stats().played == 2, 3000);
+        QCOMPARE(int(p.mixer().active()), 2);
+#endif
+    }
+    // A non-MIDI clip is never subject to the staleness rule, however long it sat in the queue.
+    void oggAndWavAreNeverDroppedAsStale() {
+        Player p("none");
+        p.play(quiet(), 40, wav(0.3), "wav");
+        QTRY_VERIFY_WITH_TIMEOUT(p.hasClip(40), 3000);
+        QCOMPARE(p.stats().played, 1);
+    }};
 
 FUGUE_TEST_GUILESS_MAIN(AudioCacheTest)
 #include "audio_cache_test.moc"

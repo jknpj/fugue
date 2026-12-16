@@ -162,11 +162,16 @@ void Player::stop(const SoundMsg& s) {
     jobCv_.notify_one();
     // A stop must come after the plays that came before it. MIDI plays queue on the MIDI worker, so while it has any, the
     // stop goes down that queue too (it is idempotent: the mixer applies it twice at worst).
-    if (midiStarted_ && (!midiJobs_.empty() || midiBusy_ > 0)) {
-        Job j{s, 0, {}, {}, true};
-        j.midi = true;
-        midiJobs_.push_back(std::move(j));
-        midiCv_.notify_one();
+    // The queue stays bounded like the plays are (1024), and a stop identical to the one just before it is not repeated.
+    if (midiStarted_ && (!midiJobs_.empty() || midiBusy_ > 0) && midiJobs_.size() < 1024) {
+        const bool same = !midiJobs_.empty() && midiJobs_.back().stop && midiJobs_.back().msg.resID == s.resID &&
+                          midiJobs_.back().msg.channelId() == s.channelId();
+        if (!same) {
+            Job j{s, 0, {}, {}, true};
+            j.midi = true;
+            midiJobs_.push_back(std::move(j));
+            midiCv_.notify_one();
+        }
     }
 }
 bool Player::hasClip(uint32_t id) const {
@@ -264,25 +269,31 @@ void Player::runJob(Job& j) {
     bool refused = false;
     std::shared_ptr<const Clip> c = clipFor(j.id, j.bytes, j.name, refused);
     if (!c) return;
+    // A one-shot MIDI note (pre-rendered, no repeat) that sat in the MIDI queue for over 1.5 s - behind the soundfont load
+    // or a backlog of renders - is cached for next time but not played: arriving late, a song's first notes would all
+    // sound at once. A clip with `repeat` (music, ambience), and a streamed one, is never dropped: late is better than
+    // never for those. A dropped note is not counted as played.
+    constexpr auto kStale = std::chrono::milliseconds(1500);
+    if (j.midi && !c->streamed() && j.msg.repeat == 0) {
+        const auto waited = std::chrono::steady_clock::now() - j.queued;
+        if (waited > kStale) {
+            staleDropped_++;
+            const int64_t t = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                  std::chrono::steady_clock::now().time_since_epoch())
+                                  .count();
+            if (t - lastStaleNoteMs_ > 5000) {
+                note("midi: dropped " + std::to_string(staleDropped_) + " note(s) so far; the latest waited " +
+                     std::to_string(std::chrono::duration_cast<std::chrono::milliseconds>(waited).count()) +
+                     " ms in the MIDI queue (soundfont load or render backlog)");
+                lastStaleNoteMs_ = t;
+            }
+            return;
+        }
+    }
     {
         std::lock_guard<std::mutex> g(cacheMu_);
         st_.played++;
-    }
-    // A short MIDI note that waited seconds for the soundfont (first notes of a song) is cached for next time but not
-    // played: arriving all at once, late, it would be a burst of notes from the past.
-    constexpr auto kStale = std::chrono::milliseconds(1500);
-    if (j.midi && !c->streamed() && std::chrono::steady_clock::now() - j.queued > kStale) {
-        staleDropped_++;
-        const int64_t t = std::chrono::duration_cast<std::chrono::milliseconds>(
-                              std::chrono::steady_clock::now().time_since_epoch())
-                              .count();
-        if (t - lastStaleNoteMs_ > 5000) {
-            note("midi: dropped " + std::to_string(staleDropped_) + " note(s) that waited over 1.5 s for the soundfont");
-            lastStaleNoteMs_ = t;
-        }
-        return;
-    }
-    mix_.apply(toCmd(j.msg, std::move(c), j.name));
+    }    mix_.apply(toCmd(j.msg, std::move(c), j.name));
 }
 
 void Player::decodeLoop() {

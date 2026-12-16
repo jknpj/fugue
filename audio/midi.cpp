@@ -34,7 +34,8 @@ namespace {
 // (273 files), items -27.3, Ogg piano/guitar notes -33.8/-37.6. The loudest families already peak at -3.9 dBFS (recorder)
 // at 0 dB, and the polyphonic lobby tune at -0.7 dBFS, so there is no headroom to go higher; the quiet Ogg instruments
 // (which vg plays at the same volume) are not a target worth matching.
-constexpr float kGainDb = 0.f;constexpr int kSynthVoices = 48;  // per synth instance
+constexpr float kGainDb = 0.f;
+constexpr int kSynthVoices = 48;  // per synth instance
 constexpr size_t kChunk = 512;    // frames per render call
 constexpr int kFontRetryMaxMs = 30000;
 
@@ -154,7 +155,8 @@ RenderLog gRenderLog;
 // The parsed event list, shared (read-only) by every voice playing the same file.
 struct Score {
     tml_message* head = nullptr;
-    unsigned lengthMs = 0;  // time of the last event
+    unsigned lengthMs = 0;  // time of the last event (the end marker's, when it is kept)
+    bool endMarked = false;  // the file's end-of-track marker is kept: its time is the loop point
     int notes = 0;
     ~Score() { tml_free(head); }
 };
@@ -189,7 +191,12 @@ public:
                 done += render(out + done * 2, size_t(std::min<uint64_t>(frames - done, at - pos_)));
                 continue;
             }
-            // Past the last event: let the release tails ring out, then the song is over.
+            // A looping song whose end marker was kept restarts right at the marker (its time is the loop point; whatever is
+            // still ringing is cut, as at any loop). Otherwise: let the release tails ring out, then the song is over.
+            if (loop && score_->endMarked && sinceRestart_ > 0) {
+                restart();
+                continue;
+            }
             if (tailLeft_ < 0) tailLeft_ = int64_t(rate_) * kMidiTailMaxMs / 1000;
             if (tsf_active_voice_count(f_.get()) == 0 || tailLeft_ == 0) {
                 if (!loop || sinceRestart_ == 0) break;  // a song with no length must not spin
@@ -315,14 +322,25 @@ std::shared_ptr<const Clip> decodeMidi(ByteSpan b, std::string* err, bool* unsup
         refuse(err, unsupported, "midi: not a valid MIDI file", false);
         return nullptr;
     }
-    // The parser appends meta events (tempo, and the file's end-of-track marker) with timestamps of their own, and vg's
-    // instrument notes carry one 20 s after the note: it is not music, and would make a 0.5 s note render (or stream)
-    // 20 s of silence. Only channel messages sound, so cut the list after the last of them.
-    tml_message* lastSounding = nullptr;
-    for (tml_message* m = score->head; m; m = m->next)
+    // The parser keeps the file's end-of-track marker (and tempo events) as messages with timestamps of their own. Only
+    // channel messages sound, but the marker is also where a song ends: a looping file may end on an intentional rest.
+    // So the marker's time is kept when it is at most kMidiEndRestMaxMs after the last sounding event; farther out it is
+    // not music (vg's instrument notes carry one 20 s after a 0.5 s note, which would make them 20 s long) and the list is
+    // cut after the last sounding event. Everything after the kept marker is dropped too. (The array is freed whole by
+    // tml_free; the cut tail just becomes unreachable.)
+    tml_message *lastSounding = nullptr, *endMarker = nullptr;
+    for (tml_message* m = score->head; m; m = m->next) {
         if (m->type >= 0x80 && m->type < 0xf0) lastSounding = m;
-    if (lastSounding) lastSounding->next = nullptr;  // the array is freed whole by tml_free; the tail just becomes unreachable
-    int channels = 0, programs = 0;
+        else if (m->type == TML_EOT) endMarker = m;
+    }
+    if (lastSounding) {
+        if (endMarker && endMarker->time >= lastSounding->time && endMarker->time - lastSounding->time <= kMidiEndRestMaxMs) {
+            endMarker->next = nullptr;
+            score->endMarked = true;
+        } else {
+            lastSounding->next = nullptr;
+        }
+    }    int channels = 0, programs = 0;
     unsigned first = 0;
     tml_get_info(score->head, &channels, &programs, &score->notes, &first, &score->lengthMs);
     if (score->notes <= 0) {
@@ -370,6 +388,11 @@ std::shared_ptr<const Clip> decodeMidi(ByteSpan b, std::string* err, bool* unsup
     // Trim the near-silent end (the tail render stops at the last voice, but a long release can end quietly).
     size_t keep = c->samples.size();
     while (keep >= 2 && std::abs(c->samples[keep - 1]) < 1e-5f && std::abs(c->samples[keep - 2]) < 1e-5f) keep -= 2;
+    // A kept end marker is the clip's real length (a looping clip needs its rest): never trim below it.
+    if (score->endMarked) {
+        const size_t want = std::min(c->samples.size(), size_t(score->lengthMs) * size_t(outRate) / 1000 * 2);
+        keep = std::max(keep, want);
+    }
     c->samples.resize(keep);
     if (c->samples.empty()) {
         refuse(err, unsupported, "midi: rendered silence (no instrument for its programs in the soundfont?)", false);
