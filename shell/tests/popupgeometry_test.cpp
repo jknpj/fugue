@@ -8,7 +8,7 @@
 using namespace fugue::shell::popupgeometry;
 
 namespace {
-// The phone: 794x319dp client below nothing (menu/status already excluded), 44dp header, 40dp footer, 8dp margin.
+// The phone: 794x319dp client (menu/status already excluded), 44dp header, no footer, 8dp margin.
 Params phone() {
     Params p;
     p.client = {0, 0, 794, 319};
@@ -30,21 +30,21 @@ private slots:
         QCOMPARE(g.content.w, 300);  // no DPR division: 300 stays 300
         QCOMPARE(g.content.h, 150);
         QCOMPARE(g.sheet.w, 300);
-        QCOMPARE(g.sheet.h, 150 + 44 + 40);
+        QCOMPARE(g.sheet.h, 150 + 44);
         QCOMPARE(g.content.y, 44);
         QCOMPARE(g.sheet.x, (794 - 300) / 2);  // centered without pos=
         QVERIFY(g.sheet.y >= 8 && g.sheet.y + g.sheet.h <= 319 - 8);
     }
     void tooBigIsScaledUniformly() {
-        // 800x700 does not fit a 778x219 content area: scale by min(778/800, 219/700) keeping 8:7.
+        // 800x700 does not fit a 778x259 content area: scale by min(778/800, 259/700) keeping 8:7.
         const Size s = fitOriginal(800, 700, phone());
-        QCOMPARE(s.h, 219);
-        QCOMPARE(s.w, 250);
+        QCOMPARE(s.h, 259);
+        QCOMPARE(s.w, 296);
         QVERIFY(qAbs(double(s.w) / s.h - 800.0 / 700.0) < 0.01);
         // wider than tall
-        const Size w = fitOriginal(1600, 400, phone());
+        const Size w = fitOriginal(1556, 500, phone());
         QCOMPARE(w.w, 778);
-        QCOMPARE(w.h, 195);  // 400 * 778/1600
+        QCOMPARE(w.h, 250);  // 500 * 778/1556
     }
     void minimumSizeWinsOverTinyRequests() {
         const Size s = fitOriginal(50, 40, phone());
@@ -67,8 +67,8 @@ private slots:
         Request s;
         s.params = phone();
         const Geometry f = compute(s);
-        QCOMPARE(f.content.h, 219);
-        QCOMPARE(f.content.w, 200);  // 480 * 219/600 = 175 would be under the 200 minimum, which wins
+        QCOMPARE(f.content.h, 259);
+        QCOMPARE(f.content.w, 207);  // 480 * 259/600
     }
     void positionIsClampedFullyInsideTheClient() {
         Request r;
@@ -92,7 +92,7 @@ private slots:
         // grow far past the client from a sheet at (100, 20)
         Size s = clampUserResize(100, 20, 5000, 5000, p);
         QCOMPARE(s.w, 794 - 8 - 100);
-        QCOMPARE(s.h, 319 - 8 - 20 - 44 - 40);
+        QCOMPARE(s.h, 319 - 8 - 20 - 44);
         // shrink below the minimum
         s = clampUserResize(100, 20, 10, 10, p);
         QCOMPARE(s.w, 200);
@@ -120,10 +120,9 @@ private slots:
         r.requestedH = 250;
         r.params = phone();
         const Geometry g = compute(r);
-        // 250 high does not fit 219: uniform fit 263x219
-        QCOMPARE(g.content.h, 219);
-        QCOMPARE(g.content.w, 263);
-        QVERIFY(g.content.w > 200 && g.content.h > 150);
+        // it fits the 778x259 area: shown exactly as asked
+        QCOMPARE(g.content.w, 300);
+        QCOMPARE(g.content.h, 250);
     }
     void idComputerUnderDpiOne() {
         // 800x700 requested (vg width*dpiScale with dpiScale 1): fitted to the client, aspect kept.
@@ -134,8 +133,8 @@ private slots:
         const Geometry g = compute(r);
         QCOMPARE(g.desiredContentW, 800);
         QCOMPARE(g.desiredContentH, 700);
-        QCOMPARE(g.content.h, 219);
-        QCOMPARE(g.content.w, 250);
+        QCOMPARE(g.content.h, 259);
+        QCOMPARE(g.content.w, 296);
         QCOMPARE(g.sheet.h, 319 - 16);  // fills the client height minus margins
     }
     void relayoutKeepsAUserSizeWhenItStillFits() {
@@ -155,6 +154,43 @@ private slots:
         g = place(clampUser(500, 180, p), true, 120, 30, p);
         QCOMPARE(g.sheet.w, 384);
         QVERIFY(g.sheet.x >= 8 && g.sheet.x + g.sheet.w <= 400 - 8);
+    }
+    void gripDragMovesTheTopRightCorner() {
+        const Params p = phone();
+        // sheet at (100,100), content 200x150 (sheet 244... = 44 + 150), bottom edge at 294
+        Resized r = resizeFromTopRight(100, 100, 200, 150, 50, -50, p);
+        QCOMPARE(r.content.w, 250);
+        QCOMPARE(r.content.h, 200);
+        QCOMPARE(r.sheet.x, 100);  // left edge fixed
+        QCOMPARE(r.sheet.y, 50);   // top edge followed the finger
+        QCOMPARE(r.sheet.y + r.sheet.h, 294);  // bottom edge fixed
+        // dragging down shrinks to the minimum and no further
+        r = resizeFromTopRight(100, 100, 200, 150, 0, 400, p);
+        QCOMPARE(r.content.h, 150);
+        QCOMPARE(r.sheet.y, 100);
+        // dragging up stops at the client margin
+        r = resizeFromTopRight(100, 100, 200, 150, 0, -500, p);
+        QCOMPARE(r.sheet.y, 8);
+        QCOMPARE(r.content.h, 294 - 8 - 44);
+        // dragging right stops at the right margin
+        r = resizeFromTopRight(100, 100, 200, 150, 5000, 0, p);
+        QCOMPARE(r.sheet.x + r.sheet.w, 794 - 8);
+    }
+    void userStateRecordsSizeAndPositionSeparately() {
+        UserState u;
+        QVERIFY(u.worldMaySize() && u.worldMayMove());  // nothing user-set: world writes apply
+        u.noteMove(120, 40);                            // header move only
+        QVERIFY(!u.worldMayMove());
+        QVERIFY(u.worldMaySize());                      // a move-only gesture never freezes the size
+        QVERIFY(u.moved && !u.sized);
+        u.noteResize(400, 200);                         // later grip resize
+        QVERIFY(!u.worldMaySize());
+        QCOMPARE(u.x, 120);                             // the position is kept
+        QCOMPARE(u.w, 400);
+        UserState r;
+        r.noteResize(300, 180);                         // resize only
+        QVERIFY(!r.worldMaySize());
+        QVERIFY(r.worldMayMove());                      // the world may still place it
     }
     void tinyClientNeverProducesNegativeOrOffscreen() {
         Request r;

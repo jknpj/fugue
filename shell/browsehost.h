@@ -24,6 +24,9 @@
 #include <QPointer>
 #include <QSet>
 #include <QStringList>
+#ifdef Q_OS_ANDROID
+#include "shell/popupgeometry.h"
+#endif
 #include <QUrl>
 #include <functional>
 #include <memory>
@@ -170,10 +173,7 @@ private:
     QString hubPath_;
     QSet<QString> dropLogged_;
 #ifdef Q_OS_ANDROID
-    struct UserGeom {
-        int contentW = 0, contentH = 0, x = 0, y = 0;
-    };
-    QHash<QString, UserGeom> androidUser_;  // sizes/positions the user chose this session, by window id
+    QHash<QString, popupgeometry::UserState> androidUser_;  // what the user set this session, by window id (size, pos)
 #endif
 #if !FUGUE_HTML_WEBENGINE
     QHash<QString, QString> openHtml_;  // HTML backend none: window -> html for HeadlessAcks::collect

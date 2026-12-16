@@ -5,7 +5,7 @@
 // kAndroidReportedDpi (1): a requested size then already is in dp and is never divided by anything here. A page's own
 // `winset size=` (device px) is divided by the window's DPR once in BrowseHost::applyWinset, as on desktop.
 //
-// A sheet is: header (title, close button, drag handle) + content (the WebView) + footer (resize grip).
+// A sheet is: header (title, drag handle, resize grip, close button) + content (the WebView). No footer: screen height is scarce.
 #pragma once
 #include <algorithm>
 #include <cmath>
@@ -31,7 +31,6 @@ struct Size {
 struct Params {
     Rect client;             // skin client area in the anchor window's logical coordinates
     int header = 44;         // sheet header height (also the close button target)
-    int footer = 40;         // sheet footer height (holds the resize grip)
     int margin = 8;          // kept between a sheet and the client edges
     int minContentW = 200;   // never shrink below this (unless the client itself is smaller)
     int minContentH = 150;
@@ -44,7 +43,7 @@ struct Geometry {
     int desiredContentH = 0;
 };
 
-inline int chrome(const Params& p) { return std::max(0, p.header) + std::max(0, p.footer); }
+inline int chrome(const Params& p) { return std::max(0, p.header); }
 inline int availW(const Params& p) { return std::max(1, p.client.w - 2 * std::max(0, p.margin)); }
 inline int availH(const Params& p) { return std::max(1, p.client.h - 2 * std::max(0, p.margin) - chrome(p)); }
 inline int minW(const Params& p) { return std::min(p.minContentW, availW(p)); }
@@ -128,6 +127,51 @@ inline Geometry compute(const Request& r) {
     return g;
 }
 
+
+// Header grip (top-right corner of the sheet). Dragging it by (dx, dy) moves that corner with the finger: the sheet's
+// left edge and bottom edge stay put, the right edge follows dx and the top edge follows dy. `x`,`y` are the sheet's
+// top-left and (w,h) its content size when the drag began. The top edge never leaves the client margin, the content never
+// gets smaller than the minimum, and the right edge never passes the client's right margin.
+struct Resized {
+    Rect sheet;     // new sheet rect (anchor coordinates)
+    Size content;   // new content size
+};
+inline Resized resizeFromTopRight(int x, int y, int w, int h, int dx, int dy, const Params& p) {
+    const int m = std::max(0, p.margin);
+    const int bottom = y + chrome(p) + h;
+    const int minTop = p.client.y + m;
+    const int maxTop = std::max(minTop, bottom - chrome(p) - minH(p));
+    const int top = std::clamp(y + dy, minTop, maxTop);
+    const int newH = std::max(1, bottom - top - chrome(p));
+    const int maxW = std::max(1, p.client.x + p.client.w - m - x);
+    const int newW = std::max(1, std::min(std::max(w + dx, minW(p)), std::min(availW(p), maxW)));
+    Resized r;
+    r.content = Size{newW, newH};
+    r.sheet = Rect{x, top, newW, chrome(p) + newH};
+    return r;
+}
+
+// What the user chose for one window id this session. Size and position are tracked separately: a header move records
+// only the position, a grip resize only the size. A recorded value beats every later world/page write for that id until
+// the session ends; an unrecorded one is left to the world.
+struct UserState {
+    bool sized = false;
+    bool moved = false;
+    int w = 0, h = 0;  // content size
+    int x = 0, y = 0;  // sheet top-left
+    void noteResize(int contentW, int contentH) {
+        sized = true;
+        w = contentW;
+        h = contentH;
+    }
+    void noteMove(int sheetX, int sheetY) {
+        moved = true;
+        x = sheetX;
+        y = sheetY;
+    }
+    bool worldMaySize() const { return !sized; }
+    bool worldMayMove() const { return !moved; }
+};
 // A sheet moved by the user (header drag): top-left clamped so the whole sheet stays inside the client.
 inline Rect moveSheet(int x, int y, int w, int h, const Params& p) {
     const int m = std::max(0, p.margin);

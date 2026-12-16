@@ -113,7 +113,18 @@ QString fugueBridgeScript(const QString& bridgeUrl, const QString& host, quint64
 }
 
 QString fugueBridgeSnippet(const QString& bridgeUrl, const QString& host, quint64 document) {
+#ifdef Q_OS_ANDROID
+    // Android tells every page it runs on a 1x display. vg's NanoUI reports window.devicePixelRatio to the server
+    // (nanoui_dpr, layout_default.tmpl) and caches it as client.dpiScale, after which every NanoUI and datum/browser
+    // window is requested multiplied by it; tgui and tooltip.js also convert winset/winget geometry with it. This
+    // client's BYOND-facing pixels are dp (client dpi = 1), so the page must say 1 as well (BrowseHost::byondDpr is 1).
+    // CSS px, layout and media queries are untouched; only JS-sized canvases render at 1x instead of the screen density.
+    static const QString dpr = fugueScriptTag(QStringLiteral(
+        "try{Object.defineProperty(window,'devicePixelRatio',{get:function(){return 1;},configurable:true});}catch(e){}"));
+    return dpr + fugueScriptTag(fugueBridgeScript(bridgeUrl, host, document));
+#else
     return fugueScriptTag(fugueBridgeScript(bridgeUrl, host, document));
+#endif
 }
 
 QString insertHtmlSnippet(const QString& html, const QString& snippet) {
