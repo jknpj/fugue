@@ -39,7 +39,9 @@ constexpr int kFocusGain = 1, kFocusLoss = -1, kFocusLossTransient = -2, kFocusL
 // focus it belonged to (no GAIN arrives for an abandoned request).
 class FocusMachine {
 public:
-    enum class State { None, Granted, TransientLost, PermanentLost, Refused };
+    // Requesting: the sink is inside the (blocking) request call. Callbacks and app-state changes can land in that
+    // window, so they are recorded and reconciled when the request completes (onRequest).
+    enum class State { None, Requesting, Granted, TransientLost, PermanentLost, Refused };
     enum class Action { None, Request, Abandon };
     static constexpr int64_t kRetryMs = 3000;
 
@@ -51,7 +53,8 @@ public:
         active_ = active;
         if (!active) {
             if (held(state_)) abandonPending_ = true;
-            state_ = State::None;
+            // A request in flight stays Requesting: if it is granted, onRequest sees the app is inactive and abandons.
+            if (state_ != State::Requesting) state_ = State::None;
         } else if (state_ == State::Refused) {
             state_ = State::None;
         }
@@ -62,15 +65,33 @@ public:
         std::lock_guard<std::mutex> g(mu_);
         if (abandonPending_) return Action::Abandon;
         if (!active_) return Action::None;
-        if (state_ == State::None) return Action::Request;
-        if (state_ == State::Refused && nowMs >= retryAtMs_) return Action::Request;
+        if (state_ == State::None || (state_ == State::Refused && nowMs >= retryAtMs_)) {
+            state_ = State::Requesting;  // the caller is about to call the system; onRequest closes the window
+            earlyLoss_ = EarlyLoss::None;
+            return Action::Request;
+        }
         return Action::None;
     }
+    // The outcome of the request nextAction() returned. Reconciles what happened while it was in flight:
+    //  - backgrounded meanwhile: a grant is focus we now hold while inactive, so it is abandoned next (no leak);
+    //  - a loss callback that arrived before the grant was recorded wins over the grant (no playing over a call).
     void onRequest(bool granted, int64_t nowMs) {
         std::lock_guard<std::mutex> g(mu_);
-        if (!active_) return;  // backgrounded while the request was in flight: the abandon path owns it now
-        state_ = granted ? State::Granted : State::Refused;
-        retryAtMs_ = nowMs + kRetryMs;
+        const EarlyLoss early = earlyLoss_;
+        earlyLoss_ = EarlyLoss::None;
+        if (!granted) {
+            state_ = active_ ? State::Refused : State::None;
+            retryAtMs_ = nowMs + kRetryMs;
+            return;
+        }
+        if (!active_) {
+            state_ = State::None;
+            abandonPending_ = true;
+            return;
+        }
+        state_ = early == EarlyLoss::Transient   ? State::TransientLost
+                 : early == EarlyLoss::Permanent ? State::PermanentLost
+                                                 : State::Granted;
     }
     void onAbandoned() {
         std::lock_guard<std::mutex> g(mu_);
@@ -82,21 +103,26 @@ public:
         std::lock_guard<std::mutex> g(mu_);
         const bool had = held(state_) || abandonPending_;
         abandonPending_ = false;
+        earlyLoss_ = EarlyLoss::None;
         state_ = State::None;
         return had;
     }
     void onFocusChange(int change) {
         std::lock_guard<std::mutex> g(mu_);
+        const bool inFlight = state_ == State::Requesting;
         switch (change) {
             case kFocusGain:
-                if (state_ == State::TransientLost) state_ = State::Granted;
+                if (inFlight) earlyLoss_ = EarlyLoss::None;
+                else if (state_ == State::TransientLost) state_ = State::Granted;
                 else if (state_ == State::Refused) state_ = State::None;  // ask again at the next write
                 break;
             case kFocusLossTransient:
-                if (state_ == State::Granted) state_ = State::TransientLost;
+                if (inFlight) earlyLoss_ = EarlyLoss::Transient;
+                else if (state_ == State::Granted) state_ = State::TransientLost;
                 break;
             case kFocusLoss:
-                if (held(state_)) state_ = State::PermanentLost;
+                if (inFlight) earlyLoss_ = EarlyLoss::Permanent;
+                else if (held(state_)) state_ = State::PermanentLost;
                 break;
             default:  // can-duck: the system ducks a game stream by itself
                 break;
@@ -105,7 +131,7 @@ public:
 
     bool playing() const {
         std::lock_guard<std::mutex> g(mu_);
-        return active_ && state_ != State::TransientLost && state_ != State::Refused;
+        return active_ && state_ != State::TransientLost && state_ != State::Refused && state_ != State::Requesting;
     }
     State state() const {
         std::lock_guard<std::mutex> g(mu_);
@@ -118,7 +144,9 @@ public:
 
 private:
     static bool held(State s) { return s == State::Granted || s == State::TransientLost || s == State::PermanentLost; }
+    enum class EarlyLoss { None, Transient, Permanent };  // a loss callback that raced a request still in flight
     mutable std::mutex mu_;
+    EarlyLoss earlyLoss_ = EarlyLoss::None;
     State state_ = State::None;
     bool active_ = true, abandonPending_ = false;
     int64_t retryAtMs_ = 0;

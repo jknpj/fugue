@@ -170,6 +170,83 @@ private slots:
         f.setActive(true);
         QVERIFY(f.playing());
     }
+    // Interleaving 1: backgrounded while the request is still inside the system call, then it is granted. The grant
+    // must not leak for the whole background period: the next action abandons it.
+    void backgroundDuringRequestThenGrantedAbandons() {
+        FocusMachine f;
+        QVERIFY(f.nextAction(0) == Action::Request);
+        QVERIFY(f.state() == State::Requesting);
+        f.setActive(false);  // the app goes to the background while h(true) is in flight
+        f.onRequest(true, 0);
+        QVERIFY(!f.playing());
+        QVERIFY(f.nextAction(1) == Action::Abandon);
+        f.onAbandoned();
+        QVERIFY(f.state() == State::None);
+        QVERIFY(f.nextAction(2) == Action::None);  // still backgrounded
+        f.setActive(true);
+        QCOMPARE(service(f, true), QString("R"));
+        QVERIFY(f.playing());
+    }
+    void backgroundDuringRequestThenRefusedHoldsNothing() {
+        FocusMachine f;
+        QVERIFY(f.nextAction(0) == Action::Request);
+        f.setActive(false);
+        f.onRequest(false, 0);
+        QVERIFY(f.nextAction(1) == Action::None);  // nothing was granted, nothing to abandon
+        QVERIFY(!f.release());
+        f.setActive(true);
+        QCOMPARE(service(f, true), QString("R"));
+    }
+    void backgroundBounceDuringRequestKeepsTheGrant() {
+        FocusMachine f;
+        QVERIFY(f.nextAction(0) == Action::Request);
+        f.setActive(false);
+        f.setActive(true);
+        f.onRequest(true, 0);
+        QVERIFY(f.state() == State::Granted);
+        QVERIFY(f.playing());
+        QVERIFY(f.nextAction(1) == Action::None);
+    }
+    // Interleaving 2: the loss callback (main thread) lands before the grant is recorded (output thread).
+    void transientLossBeforeGrantRecordedStaysPaused() {
+        FocusMachine f;
+        QVERIFY(f.nextAction(0) == Action::Request);
+        f.onFocusChange(kFocusLossTransient);  // a call starts while the request is in flight
+        f.onRequest(true, 0);
+        QVERIFY(f.state() == State::TransientLost);
+        QVERIFY(!f.playing());
+        QVERIFY(f.nextAction(1) == Action::None);  // holds focus, waits for the gain
+        f.onFocusChange(kFocusGain);
+        QVERIFY(f.playing());
+        QVERIFY(f.state() == State::Granted);
+    }
+    void permanentLossBeforeGrantRecordedKeepsPlaying() {
+        FocusMachine f;
+        QVERIFY(f.nextAction(0) == Action::Request);
+        f.onFocusChange(kFocusLoss);
+        f.onRequest(true, 0);
+        QVERIFY(f.state() == State::PermanentLost);
+        QVERIFY(f.playing());
+    }
+    void gainBeforeGrantRecordedCancelsTheEarlyLoss() {
+        FocusMachine f;
+        QVERIFY(f.nextAction(0) == Action::Request);
+        f.onFocusChange(kFocusLossTransient);
+        f.onFocusChange(kFocusGain);
+        f.onRequest(true, 0);
+        QVERIFY(f.state() == State::Granted);
+        QVERIFY(f.playing());
+    }
+    void lossBeforeRefusalDoesNotLeakIntoTheRetry() {
+        FocusMachine f;
+        QVERIFY(f.nextAction(0) == Action::Request);
+        f.onFocusChange(kFocusLossTransient);
+        f.onRequest(false, 0);
+        QVERIFY(f.state() == State::Refused);
+        QVERIFY(f.nextAction(FocusMachine::kRetryMs) == Action::Request);
+        f.onRequest(true, FocusMachine::kRetryMs);
+        QVERIFY(f.state() == State::Granted);  // the stale loss did not survive into the new request
+    }
     void sinkCloseReleasesOnlyWhatIsHeld() {
         FocusMachine f;
         QVERIFY(!f.release());  // nothing held

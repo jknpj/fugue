@@ -25,7 +25,7 @@ namespace fugue::audio {
 namespace {
 constexpr int64_t kWriteTimeoutNs = 200 * 1000 * 1000;  // one blocking attempt
 constexpr int kStallMs = 1500;                          // no progress for this long = the device is wedged
-constexpr int kTargetFrames = 2048;                     // ~46 ms at 44.1 kHz: two Player blocks
+constexpr int kTargetFrames = 2048;                     // ~43 ms at 48 kHz: two Player blocks
 
 const char* perfName(aaudio_performance_mode_t m) {
     switch (m) {
@@ -170,9 +170,18 @@ private:
             auto h = g.focusHook();
             const bool granted = h ? h(true) : true;  // no hook (no Java side): nothing to ask, play
             f.onRequest(granted, nowMs());
-            if (!granted)
-                note("android sink: audio focus refused - staying paused, retrying on gain / foreground / every " +
-                     std::to_string(FocusMachine::kRetryMs / 1000) + " s");
+            if (granted) {
+                refusals_ = 0;
+            } else {
+                // First refusal at once, then at most one line per 30 s with the count (it retries every few seconds).
+                refusals_++;
+                if (refusals_ == 1 || nowMs() - lastRefusalLogMs_ >= 30000) {
+                    lastRefusalLogMs_ = nowMs();
+                    note("android sink: audio focus refused (x" + std::to_string(refusals_) +
+                         ") - staying paused, retrying on gain / foreground / every " +
+                         std::to_string(FocusMachine::kRetryMs / 1000) + " s");
+                }
+            }
         }
     }
     bool resumeOutput(std::string* err) {
@@ -184,27 +193,35 @@ private:
         xruns_ = AAudioStream_getXRunCount(s_);  // the restart after a flush is not a device underrun
         return true;
     }
-    // Waits (bounded) for the stream to reach `target`.
-    void waitState(aaudio_stream_state_t target, int64_t timeoutMs) {
+    // Waits (bounded) for the stream to reach `target`; true when it did. A 10 ms AAUDIO_ERROR_TIMEOUT just means "no
+    // state change yet", so it loops until the deadline; any other error, or a dead stream, gives up.
+    bool waitState(aaudio_stream_state_t target, int64_t timeoutMs) {
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
         aaudio_stream_state_t cur = AAudioStream_getState(s_);
-        while (cur != target && cur != AAUDIO_STREAM_STATE_DISCONNECTED && cur != AAUDIO_STREAM_STATE_UNINITIALIZED &&
-               std::chrono::steady_clock::now() < deadline) {
+        while (cur != target) {
+            if (cur == AAUDIO_STREAM_STATE_DISCONNECTED || cur == AAUDIO_STREAM_STATE_UNINITIALIZED ||
+                std::chrono::steady_clock::now() >= deadline)
+                return false;
             aaudio_stream_state_t next = cur;
-            if (AAudioStream_waitForStateChange(s_, cur, &next, 10 * 1000 * 1000) != AAUDIO_OK) break;
-            cur = next;
+            const aaudio_result_t r = AAudioStream_waitForStateChange(s_, cur, &next, 10 * 1000 * 1000);
+            if (r == AAUDIO_OK)
+                cur = next;
+            else if (r != AAUDIO_ERROR_TIMEOUT)
+                return false;
         }
-    }
-    void pauseOutput(PlayGate& g) {
+        return true;
+    }    void pauseOutput(PlayGate& g) {
         const char* why = g.reason();
         (void)AAudioStream_requestPause(s_);
-        waitState(AAUDIO_STREAM_STATE_PAUSED, 100);
+        const bool paused = waitState(AAUDIO_STREAM_STATE_PAUSED, 100);
         // Drop what is still buffered (~46 ms), or it plays as a stale blip on resume.
-        if (AAudioStream_requestFlush(s_) == AAUDIO_OK) waitState(AAUDIO_STREAM_STATE_FLUSHED, 100);
+        if (paused && AAudioStream_requestFlush(s_) == AAUDIO_OK) waitState(AAUDIO_STREAM_STATE_FLUSHED, 100);
         running_ = false;
         wasPaused_ = true;
         note(std::string("android sink: paused (") + why + ")");
-    }    void growOnUnderrun() {
+    }
+
+    void growOnUnderrun() {
         const int x = AAudioStream_getXRunCount(s_);
         if (x <= xruns_) return;
         xruns_ = x;
@@ -219,6 +236,8 @@ private:
     AAudioStream* s_ = nullptr;
     int burst_ = 1, capacity_ = 1, bufSize_ = 1, xruns_ = 0;
     bool running_ = false, wasPaused_ = false;
+    int refusals_ = 0;
+    int64_t lastRefusalLogMs_ = 0;
     std::vector<int16_t> pcm_;
 };
 }  // namespace
