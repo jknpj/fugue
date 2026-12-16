@@ -25,8 +25,12 @@ if(NOT _fugue_openmpt STREQUAL "OFF")
     find_library(OPENMPT_LIBRARY NAMES openmpt libopenmpt)
     if(OPENMPT_INCLUDE_DIR AND OPENMPT_LIBRARY)
       add_library(fugue_openmpt UNKNOWN IMPORTED)
+      # FUGUE_OPENMPT_LINK_LIBS: what a static libopenmpt needs besides itself (the Android build passes the C++ runtime's and
+      # zlib's link names; a shared libopenmpt and the pkg-config path carry theirs).
+      set(FUGUE_OPENMPT_LINK_LIBS "" CACHE STRING "libraries a static libopenmpt needs at link time")
       set_target_properties(fugue_openmpt PROPERTIES IMPORTED_LOCATION "${OPENMPT_LIBRARY}"
-                            INTERFACE_INCLUDE_DIRECTORIES "${OPENMPT_INCLUDE_DIR}")
+                            INTERFACE_INCLUDE_DIRECTORIES "${OPENMPT_INCLUDE_DIR}"
+                            INTERFACE_LINK_LIBRARIES "${FUGUE_OPENMPT_LINK_LIBS}")
       set(OPENMPT_FOUND TRUE)
     endif()
   endif()
@@ -46,14 +50,16 @@ if(NOT _fugue_openmpt STREQUAL "OFF")
   endif()
 endif()
 
-# MIDI (audio/midi.cpp): Standard MIDI Files rendered by the vendored TinySoundFont from a General MIDI soundfont the
-# platform supplies (Android ships one as an asset). ON on Android, OFF elsewhere so desktop behaviour is unchanged;
-# desktop builds can opt in with -DFUGUE_MIDI=ON (they then need setMidiSoundfontProvider to point at an SF2/SF3).
-if(ANDROID)
-  option(FUGUE_MIDI "MIDI playback through TinySoundFont" ON)
-else()
-  option(FUGUE_MIDI "MIDI playback through TinySoundFont" OFF)
-endif()
+# MIDI (audio/midi.cpp): Standard MIDI Files rendered by the vendored TinySoundFont from the General MIDI soundfont Fugue
+# ships (packaging/android/assets/midi/fugue-gm.sf3: an APK asset on Android, installed next to the executable on desktop;
+# see app/CMakeLists.txt and audio/midi_desktop.cpp). ON on every platform; -DFUGUE_MIDI=OFF refuses MIDI as unsupported.
+option(FUGUE_MIDI "MIDI playback through TinySoundFont" ON)
 if(FUGUE_MIDI)
   target_compile_definitions(fugue_audio PRIVATE FUGUE_HAVE_MIDI=1)
+endif()
+# MP3 (audio/mp3.cpp): decoded with the vendored dr_mp3 (public domain / MIT-0). ON on every platform; OFF refuses MP3 as
+# unsupported, as before.
+option(FUGUE_MP3 "MP3 playback through dr_mp3" ON)
+if(FUGUE_MP3)
+  target_compile_definitions(fugue_audio PRIVATE FUGUE_HAVE_MP3=1)
 endif()

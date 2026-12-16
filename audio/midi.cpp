@@ -4,6 +4,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <mutex>
@@ -108,7 +109,9 @@ bool ensureFont(std::string* why) {
     path = gProvider(&pwhy);
     if (path.empty()) return fail(pwhy.empty() ? "provider returned nothing" : pwhy);
     const auto t0 = std::chrono::steady_clock::now();
-    std::ifstream in(path, std::ios::binary);
+    // The path is UTF-8 (Qt's toStdString): through std::filesystem so a non-ASCII install directory opens on Windows too.
+    std::ifstream in(std::filesystem::path(std::u8string(reinterpret_cast<const char8_t*>(path.data()), path.size())),
+                     std::ios::binary);
     if (!in) return fail("cannot open " + path);
     std::vector<char> data((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
     if (data.empty() || data.size() > size_t(INT32_MAX)) return fail("unreadable " + path);
@@ -340,7 +343,8 @@ std::shared_ptr<const Clip> decodeMidi(ByteSpan b, std::string* err, bool* unsup
         } else {
             lastSounding->next = nullptr;
         }
-    }    int channels = 0, programs = 0;
+    }
+    int channels = 0, programs = 0;
     unsigned first = 0;
     tml_get_info(score->head, &channels, &programs, &score->notes, &first, &score->lengthMs);
     if (score->notes <= 0) {
@@ -394,6 +398,9 @@ std::shared_ptr<const Clip> decodeMidi(ByteSpan b, std::string* err, bool* unsup
         keep = std::max(keep, want);
     }
     c->samples.resize(keep);
+    // A looping voice wraps at the song's length, not after the release tail the one-shot rendering carries.
+    if (const size_t loopAt = size_t(score->lengthMs) * size_t(outRate) / 1000; loopAt > 0 && loopAt < c->frames())
+        c->loopFrames = loopAt;
     if (c->samples.empty()) {
         refuse(err, unsupported, "midi: rendered silence (no instrument for its programs in the soundfont?)", false);
         return nullptr;

@@ -1,0 +1,188 @@
+#include <QDirIterator>
+#include <QFile>
+#include <QtTest>
+#include <cmath>
+#include "tests/testmain.h"
+#include "audio/clip.h"
+
+using namespace fugue::audio;
+using fugue::ByteSpan;
+using fugue::Bytes;
+
+// moc does not see the build's FUGUE_HAVE_MP3, so every slot always exists and skips itself when it does not apply.
+#if FUGUE_HAVE_MP3
+#define NEEDS_MP3()
+#else
+#define NEEDS_MP3() QSKIP("built without FUGUE_MP3")
+#endif
+
+namespace {
+QString dataFile(const char* name) { return QString::fromUtf8(FUGUE_TEST_DATA_DIR) + "/mp3/" + name; }
+Bytes readBytes(const QString& path) {
+    QFile f(path);
+    if (!f.open(QIODevice::ReadOnly)) return {};
+    const QByteArray b = f.readAll();
+    return Bytes(b.begin(), b.end());
+}
+ByteSpan span(const Bytes& b) { return ByteSpan(b.data(), b.size()); }
+float peak(const Clip& c, size_t fromFrame, size_t toFrame) {
+    float p = 0;
+    for (size_t i = fromFrame; i < toFrame && i < c.frames(); i++) p = std::max(p, std::abs(c.samples[i * size_t(c.channels)]));
+    return p;
+}
+}  // namespace
+
+class AudioMp3Test : public QObject {
+    Q_OBJECT
+private slots:
+    void refusedWhenBuiltWithoutMp3() {
+        if (mp3Decoder()) QSKIP("MP3 is built in");
+        const Bytes b = readBytes(dataFile("tone.mp3"));
+        QVERIFY(!b.empty());
+        std::string err;
+        bool unsupported = false;
+        QVERIFY(!decode(span(b), &err, &unsupported));
+        QVERIFY(unsupported);
+        QVERIFY2(err.find("mp3") != std::string::npos, err.c_str());
+    }
+
+    void containersAreRecognised() {
+        for (const char* name : {"tone.mp3", "tone_mono.mp3", "tone_id3.mp3"}) {
+            const Bytes b = readBytes(dataFile(name));
+            QVERIFY2(!b.empty(), name);
+            QCOMPARE(sniff(span(b)), std::string("mp3"));
+        }
+        // Not every 0xff 0xe_ pair is MPEG audio: version 01 and layer 00 are reserved.
+        const Bytes reservedVersion = {0xff, 0xe8, 0x90, 0x00, 0, 0, 0, 0};
+        const Bytes reservedLayer = {0xff, 0xe1, 0x90, 0x00, 0, 0, 0, 0};
+        QCOMPARE(sniff(span(reservedVersion)), std::string());
+        QCOMPARE(sniff(span(reservedLayer)), std::string());
+    }
+    void stereoToneDecodesToPcm() {
+        NEEDS_MP3();
+        const Bytes b = readBytes(dataFile("tone.mp3"));
+        std::string err;
+        bool unsupported = true;
+        auto c = decode(span(b), &err, &unsupported);
+        QVERIFY2(c, err.c_str());
+        QVERIFY(!unsupported);
+        QCOMPARE(c->format, std::string("mp3"));
+        QCOMPARE(c->rate, 44100);
+        QCOMPARE(c->channels, 2);
+        QVERIFY(!c->streamed());
+        // 1.0 s of tone plus the encoder/decoder delay and the padding of the last frame (whole 1152-sample frames).
+        QVERIFY2(c->frames() >= 44100 && c->frames() <= 48500, qPrintable(QString::number(c->frames())));
+        const float p = peak(*c, 8000, 40000);
+        QVERIFY2(p > 0.35f && p < 0.7f, qPrintable(QString::number(p)));
+        // 440 Hz: about 132 positive-going zero crossings in 0.3 s.
+        int crossings = 0;
+        for (size_t i = 10000; i < 10000 + size_t(0.3 * 44100); i++)
+            if (c->samples[(i - 1) * 2] < 0.f && c->samples[i * 2] >= 0.f) crossings++;
+        QVERIFY2(crossings >= 128 && crossings <= 137, qPrintable(QString::number(crossings)));
+    }
+    void monoLowRateToneDecodes() {
+        NEEDS_MP3();
+        const Bytes b = readBytes(dataFile("tone_mono.mp3"));
+        std::string err;
+        auto c = decode(span(b), &err);
+        QVERIFY2(c, err.c_str());
+        QCOMPARE(c->rate, 22050);
+        QCOMPARE(c->channels, 1);
+        QVERIFY2(c->frames() >= 11025 && c->frames() <= 13500, qPrintable(QString::number(c->frames())));
+        QVERIFY(peak(*c, 3000, 9000) > 0.3f);
+    }
+    void anId3TagIsSkipped() {
+        NEEDS_MP3();
+        const Bytes plain = readBytes(dataFile("tone.mp3")), tagged = readBytes(dataFile("tone_id3.mp3"));
+        QVERIFY(tagged.size() > plain.size());
+        std::string err;
+        auto a = decode(span(plain), &err), b = decode(span(tagged), &err);
+        QVERIFY2(a && b, err.c_str());
+        QCOMPARE(b->frames(), a->frames());
+        QVERIFY2(a->samples == b->samples, "the tag must not change a single sample");
+    }
+
+    void truncatedAndCorruptFilesAreHandled() {
+        NEEDS_MP3();
+        const Bytes full = readBytes(dataFile("tone.mp3"));
+        std::string err;
+        auto whole = decode(span(full), &err);
+        QVERIFY2(whole, err.c_str());
+        // Half a file: the frames that are there decode, and there are fewer of them.
+        Bytes half(full.begin(), full.begin() + long(full.size() / 2));
+        auto part = decode(span(half), &err);
+        QVERIFY2(part, err.c_str());
+        QVERIFY(part->frames() > 4000 && part->frames() < whole->frames());
+        // A few bytes, or garbage behind a valid-looking header, is a failure and not "unsupported".
+        for (size_t n : {size_t(4), size_t(10), size_t(100)}) {
+            Bytes b(full.begin(), full.begin() + long(n));
+            bool unsupported = true;
+            QVERIFY2(!decode(span(b), &err, &unsupported), qPrintable(QString::number(n)));
+            QVERIFY2(!unsupported, qPrintable(QString::number(n)));
+        }
+        Bytes junk(20000);
+        for (size_t i = 0; i < junk.size(); i++) junk[i] = uint8_t(i * 2654435761u >> 13);
+        junk[0] = 0xff;
+        junk[1] = 0xfb;
+        junk[2] = 0x90;
+        junk[3] = 0x64;
+        bool unsupported = true;
+        QVERIFY(!decode(span(junk), &err, &unsupported));
+        QVERIFY(!unsupported);
+        Bytes tagOnly = readBytes(dataFile("tone_id3.mp3"));
+        tagOnly.resize(tagOnly.size() - full.size());  // just the ID3 tag, no audio
+        QVERIFY(!decode(span(tagOnly), &err, &unsupported));
+        QVERIFY(!unsupported);
+        // Every prefix of the file, at an odd stride: never a crash.
+        for (size_t n = 0; n < full.size(); n += 97) {
+            Bytes b(full.begin(), full.begin() + long(n));
+            (void)decode(span(b), &err);
+        }
+        // One flipped byte in every 64: still no crash, whatever it decodes to.
+        Bytes flipped = full;
+        for (size_t i = 200; i < flipped.size(); i += 64) flipped[i] ^= 0x5a;
+        (void)decode(span(flipped), &err);
+    }
+    void sizeAndDurationAreBounded() {
+        NEEDS_MP3();
+        const Bytes tone = readBytes(dataFile("tone.mp3"));
+        // 100 s: concatenated streams decode, and are refused because they would not fit the clip budget.
+        Bytes longer;
+        for (int i = 0; i < 100; i++) longer.insert(longer.end(), tone.begin(), tone.end());
+        QVERIFY(longer.size() < (size_t(4) << 20));
+        std::string err;
+        bool unsupported = true;
+        QVERIFY(!decode(span(longer), &err, &unsupported));
+        QVERIFY2(err.find("longer than") != std::string::npos, err.c_str());
+        QVERIFY(!unsupported);
+        Bytes huge((size_t(4) << 20) + 1, 0);
+        huge[0] = 0xff;
+        huge[1] = 0xfb;
+        QVERIFY(!decode(span(huge), &err, &unsupported));
+        QVERIFY2(err.find("too large") != std::string::npos, err.c_str());
+    }
+
+    // The real vg MP3s (FUGUE_VG_DIR = a vgstation13 checkout; skipped otherwise).
+    void vgMp3sDecode() {
+        NEEDS_MP3();
+        const QByteArray vg = qgetenv("FUGUE_VG_DIR");
+        if (vg.isEmpty()) QSKIP("set FUGUE_VG_DIR to a vgstation13 checkout");
+        int n = 0;
+        QDirIterator it(QString::fromUtf8(vg) + "/sound", QStringList() << "*.mp3", QDir::Files, QDirIterator::Subdirectories);
+        while (it.hasNext()) {
+            const QString path = it.next();
+            const Bytes b = readBytes(path);
+            std::string err;
+            auto c = decode(span(b), &err);
+            QVERIFY2(c, qPrintable(path + ": " + QString::fromStdString(err)));
+            QVERIFY2(peak(*c, 0, c->frames()) > 0.01f, qPrintable(path));
+            qInfo("%s: %.2f s, %d Hz, %d ch, peak %.2f", qPrintable(QFileInfo(path).fileName()),
+                  double(c->frames()) / c->rate, c->rate, c->channels, double(peak(*c, 0, c->frames())));
+            n++;
+        }
+        QCOMPARE(n, 8);
+    }
+};
+
+FUGUE_TEST_GUILESS_MAIN(AudioMp3Test)
+#include "audio_mp3_test.moc"

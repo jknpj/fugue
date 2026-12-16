@@ -81,6 +81,32 @@ endif()
 if(NOT ANDROID)
   install(TARGETS fugue-qt BUNDLE DESTINATION . RUNTIME DESTINATION bin)
 endif()
+if(FUGUE_MIDI AND NOT ANDROID)
+  # The MIDI soundfont and its licence texts (audio/midi_desktop.cpp looks for them next to the executable):
+  #   Windows package / build tree: <exe dir>/midi/       Linux, AppImage, Flatpak: <prefix>/share/fugue/midi/
+  #   macOS bundle: Fugue.app/Contents/Resources/midi/
+  # The files live in packaging/android/assets/midi/ because that directory is also the Android APK's asset source.
+  set(FUGUE_MIDI_ASSET_DIR "${PROJECT_SOURCE_DIR}/packaging/android/assets/midi")
+  set(FUGUE_MIDI_ASSETS
+    "${FUGUE_MIDI_ASSET_DIR}/fugue-gm.sf3" "${FUGUE_MIDI_ASSET_DIR}/FluidR3Mono_License.md"
+    "${FUGUE_MIDI_ASSET_DIR}/NOTICE.txt" "${FUGUE_MIDI_ASSET_DIR}/TinySoundFont-LICENSE.txt"
+    "${FUGUE_MIDI_ASSET_DIR}/TinyMidiLoader-LICENSE.txt")
+  if(APPLE)
+    target_sources(fugue-qt PRIVATE ${FUGUE_MIDI_ASSETS})
+    set_source_files_properties(${FUGUE_MIDI_ASSETS} PROPERTIES MACOSX_PACKAGE_LOCATION Resources/midi)
+  elseif(WIN32)
+    install(FILES ${FUGUE_MIDI_ASSETS} DESTINATION bin/midi)
+  else()
+    install(FILES ${FUGUE_MIDI_ASSETS} DESTINATION share/fugue/midi)
+  endif()
+  if(NOT APPLE)
+    # Build tree: the executable finds the font beside itself, as an installed one does.
+    add_custom_command(TARGET fugue-qt POST_BUILD
+      COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:fugue-qt>/midi"
+      COMMAND ${CMAKE_COMMAND} -E copy_if_different ${FUGUE_MIDI_ASSETS} "$<TARGET_FILE_DIR:fugue-qt>/midi"
+      VERBATIM)
+  endif()
+endif()
 if(UNIX AND NOT APPLE AND NOT ANDROID)
   # Menu entry, icons and metadata for the AppImage (the Flatpak manifest installs the same files itself).
   set(_fugue_id io.github.toomykins.Fugue)

@@ -44,6 +44,17 @@ void midiPrewarm();
 // True while the last refusal was "no soundfont (yet)" and a later attempt may succeed: do not cache it as final.
 bool midiFontMayRetry();
 
+#ifndef __ANDROID__
+// Desktop soundfont delivery. The font ships next to the executable (not as a Qt resource: that would put 3.3 MB in the
+// binary and map it again on load, and the licence texts must be visible files beside it anyway): <exeDir>/midi/ (Windows
+// package, build tree), <exeDir>/../share/fugue/midi/ (Linux prefix, AppImage, Flatpak), <exeDir>/../Resources/midi/ (macOS
+// bundle). FUGUE_SOUNDFONT=<file> overrides all of them with any SF2/SF3. Returns the first that exists, else "" with
+// *why listing where it looked.
+std::string findDesktopSoundfont(const std::string& exeDir, std::string* why);
+// Installs findDesktopSoundfont as the provider. Safe to call more than once; the font is still only read at the first MIDI clip.
+void installDesktopMidiSoundfont(const std::string& exeDir);
+#endif
+
 // Forget the loaded font and every piece of retry state (tests swap fonts and providers).
 void resetMidiForTests();
 // Base delay of the font retry backoff (doubles per failure, capped at 30 s); tests set 0.

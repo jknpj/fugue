@@ -3,6 +3,8 @@
 #include <cstdio>
 #include <cstring>
 #include <ctime>
+#include <chrono>
+#include <map>
 #include <mutex>
 
 namespace fugue::audio {
@@ -50,6 +52,29 @@ void note(const std::string& line) {
     if (ok) std::strftime(ts, sizeof ts, "%Y-%m-%d %H:%M:%S", &tm);
     std::fprintf(file, "%s %s\n", ts, line.c_str());
     std::fflush(file);
+}
+
+void noteLimited(const std::string& key, const std::string& line, int64_t minIntervalMs) {
+    struct Slot {
+        int64_t lastMs = -1;
+        int suppressed = 0;
+    };
+    static std::mutex limitMu;
+    static std::map<std::string, Slot> slots;
+    const int64_t now = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    int more = 0;
+    {
+        std::lock_guard<std::mutex> g(limitMu);
+        Slot& s = slots[key];
+        if (s.lastMs >= 0 && now - s.lastMs < minIntervalMs) {
+            s.suppressed++;
+            return;
+        }
+        more = s.suppressed;
+        s.suppressed = 0;
+        s.lastMs = now;
+    }
+    note(more ? line + " (+" + std::to_string(more) + " more)" : line);
 }
 
 }  // namespace fugue::audio

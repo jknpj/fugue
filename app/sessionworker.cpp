@@ -22,7 +22,9 @@
 #include <filesystem>
 #include "app/choicefetches.h"
 #include "app/defaultskin.h"
+#include "audio/midi.h"
 #include "audio/player.h"
+#include <QCoreApplication>
 #include "audio/note.h"
 #include "model/browsing.h"
 #include "model/prompt.h"
@@ -416,6 +418,11 @@ net::SessionEnding SessionWorker::runSession(net::Session& s, bool first, bool a
     };
     // S2C::Sound bypasses the model: the feed resolves its ordinal against the ResourceList as it stands after
     // this frame's ingest, and reads the bytes from the resource store.
+#ifndef Q_OS_ANDROID
+    // Desktop: the MIDI soundfont ships next to the executable (Android installs its own provider at startup). Nothing is read
+    // until the first MIDI sound plays.
+    audio::installDesktopMidiSoundfont(QCoreApplication::applicationDirPath().toStdString());
+#endif
     audio::Player player(audioSpec_);
     audio::SoundFeed sounds(player, audio::SoundFeed::Env{
                                         [&](uint32_t ord, uint32_t& id) {

@@ -1,4 +1,6 @@
+#include <QCoreApplication>
 #include <QDir>
+#include <QFileInfo>
 #include <QDirIterator>
 #include <QElapsedTimer>
 #include <QFile>
@@ -269,6 +271,38 @@ private slots:
         (void)decode(span(cut), &err);
     }
 
+    // A looping pre-rendered clip wraps at the song's length, not after the release tail its one-shot rendering carries.
+    void aLoopingClipWrapsExactlyAtTheSongLength() {
+        NEEDS_MIDI();
+        setMidiSoundfontProvider([](std::string*) { return sf2(); });
+        const int rate = 48000;
+        const Bytes note = readBytes(dataFile("note.mid"));  // A4 for 0.5 s; the font's release adds ~100 ms after that
+        auto c = decode(span(note), nullptr, nullptr, rate);
+        QVERIFY(c);
+        QCOMPARE(c->loopFrames, size_t(0.5 * rate));
+        QVERIFY2(c->frames() > c->loopFrames, "the one-shot keeps its tail");
+        // One-shot: plays the whole clip, tail included.
+        Mixer once(rate);
+        Cmd cmd;
+        cmd.channel = 1;
+        cmd.clip = c;
+        cmd.volume = 1;
+        once.apply(cmd);
+        std::vector<float> a(2 * size_t(rate));
+        once.render(a.data(), size_t(rate));
+        QVERIFY(peak(a, c->loopFrames + 200, c->loopFrames + 1500) > 0.01f);  // the release is audible
+        // Looping: sample N+period equals sample N, so the period is exactly loopFrames.
+        Mixer loop(rate);
+        cmd.repeat = kRepeatLoop;
+        loop.apply(cmd);
+        std::vector<float> b(2 * size_t(rate) * 3);
+        for (size_t at = 0; at < size_t(rate) * 3; at += 1000)
+            loop.render(b.data() + at * 2, std::min<size_t>(1000, size_t(rate) * 3 - at));
+        const size_t period = c->loopFrames;
+        for (size_t i = 2000; i < 12000; i++)
+            QVERIFY2(std::abs(b[i * 2] - b[(i + period) * 2]) < 1e-4f && std::abs(b[i * 2] - b[(i + 2 * period) * 2]) < 1e-4f,
+                     qPrintable(QString::number(i)));
+    }
     // ---- hostile input ---------------------------------------------------------------------------------------------
     // A ~30-byte file whose track says it is 2 GB long: upstream tml malloc'ed that before looking at the input.
     void absurdTrackLengthsAreRefusedWithoutCrashing() {
@@ -603,6 +637,56 @@ private slots:
         QVERIFY2(t.elapsed() < 20000, "parsing a big file must not be quadratic");
         (void)c;
     }
+    // ---- desktop soundfont delivery ------------------------------------------------------------------------------------
+    // The desktop application finds fugue-gm.sf3 next to itself through audio::findDesktopSoundfont (sessionworker.cpp calls
+    // installDesktopMidiSoundfont with its own directory). The test runner has the font beside it the same way (CMake copies
+    // it there), so this resolves it by the production path, not by a path of the test's own.
+#ifndef __ANDROID__
+    void theDesktopProviderFindsAndPlaysTheShippedFont() {
+        NEEDS_MIDI();
+        const std::string exeDir = QCoreApplication::applicationDirPath().toStdString();
+        std::string why;
+        const std::string path = findDesktopSoundfont(exeDir, &why);
+        QVERIFY2(!path.empty(), why.c_str());
+        const QFileInfo font(QString::fromStdString(path));
+        QCOMPARE(font.fileName(), QString("fugue-gm.sf3"));
+        QCOMPARE(font.absoluteDir().dirName(), QString("midi"));
+        QVERIFY(font.size() > 3000000);
+        for (const char* n : {"FluidR3Mono_License.md", "NOTICE.txt", "TinySoundFont-LICENSE.txt", "TinyMidiLoader-LICENSE.txt"})
+            QVERIFY2(QFile::exists(font.absolutePath() + "/" + n), n);  // the notices travel with the font
+        installDesktopMidiSoundfont(exeDir);  // exactly what the application does before its first sound
+        std::string err;
+        auto c = decode(span(oneNote(40)), &err);  // a violin note
+        QVERIFY2(c, err.c_str());
+        QVERIFY(peak(c->samples, 0, c->frames()) > 0.02f);
+    }
+    void theDesktopProviderFailsSafelyWhenTheFontIsMissing() {
+        NEEDS_MIDI();
+        const std::string nowhere = (QCoreApplication::applicationDirPath() + "/no-such-dir").toStdString();
+        std::string why;
+        QVERIFY(findDesktopSoundfont(nowhere, &why).empty());
+        QVERIFY2(why.find("fugue-gm.sf3 not found") != std::string::npos, why.c_str());
+        installDesktopMidiSoundfont(nowhere);
+        std::string err;
+        bool unsupported = false;
+        QVERIFY(!decode(span(oneNote(40)), &err, &unsupported));  // silent, not a crash
+        QVERIFY(unsupported);
+        QVERIFY2(err.find("no soundfont") != std::string::npos, err.c_str());
+    }
+    void fugueSoundfontOverridesTheLookup() {
+        NEEDS_MIDI();
+        const QByteArray old = qgetenv("FUGUE_SOUNDFONT");
+        qputenv("FUGUE_SOUNDFONT", QByteArray::fromStdString(sf2()));
+        std::string why;
+        // (the lookup normalises separators, so compare as paths)
+        QCOMPARE(QDir::cleanPath(QString::fromStdString(findDesktopSoundfont("/nowhere", &why))),
+                 QDir::cleanPath(QString::fromStdString(sf2())));
+        qputenv("FUGUE_SOUNDFONT", "/no/such/file.sf3");  // an override that does not exist falls through to the usual places
+        QVERIFY(findDesktopSoundfont("/nowhere", &why).empty());
+        if (old.isNull()) qunsetenv("FUGUE_SOUNDFONT");
+        else qputenv("FUGUE_SOUNDFONT", old);
+    }
+#endif
     // The shipped font with the programs vg plays (skipped where the font is not in the tree).
     void shippedSoundfontPlaysVgInstruments() {
         NEEDS_MIDI();

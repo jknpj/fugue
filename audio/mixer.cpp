@@ -220,11 +220,13 @@ void Mixer::renderVoice(Voice& v, float* out, size_t frames) {
     }
     double gl = v.muted ? 0 : v.gainL, gr = v.muted ? 0 : v.gainR;
     const double dn = double(n);
+    const double loopEnd = c.loopFrames > 0 && c.loopFrames < n ? double(c.loopFrames) : dn;  // where a loop wraps
+    const bool looping = v.cmd.repeat == kRepeatLoop;
     for (size_t i = 0; i < frames; i++) {
         double step = v.back ? -v.step : v.step;
-        if (v.pos < 0 || v.pos >= dn) {
-            if (v.cmd.repeat == kRepeatLoop) {
-                v.pos += v.pos >= dn ? -dn : dn;
+        if (v.pos < 0 || v.pos >= dn || (looping && v.pos >= loopEnd)) {
+            if (looping) {
+                v.pos += v.pos >= loopEnd ? -loopEnd : loopEnd;
             } else if (v.cmd.repeat == kRepeatPingPong) {
                 v.back = !v.back;
                 v.pos = v.pos < 0 ? -v.pos : 2 * (dn - 1) - v.pos;

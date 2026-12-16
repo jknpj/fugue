@@ -293,7 +293,8 @@ void Player::runJob(Job& j) {
     {
         std::lock_guard<std::mutex> g(cacheMu_);
         st_.played++;
-    }    mix_.apply(toCmd(j.msg, std::move(c), j.name));
+    }
+    mix_.apply(toCmd(j.msg, std::move(c), j.name));
 }
 
 void Player::decodeLoop() {

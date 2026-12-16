@@ -32,11 +32,12 @@ issue.
   the array again and again: O(n^2) on a large file); (6) the sysex and meta-event length skips are checked against the bytes that
   remain before the read pointer moves (upstream moved first: a length of -1 stepped the pointer back, a huge one formed a pointer
   past the buffer). The unmodified original is at the URL above.
-* Both are compiled in `audio/midi.cpp` (MIDI playback, `FUGUE_MIDI`). Both licence texts also ship inside the Android app
-  (`assets/midi/TinySoundFont-LICENSE.txt`, `assets/midi/TinyMidiLoader-LICENSE.txt`).
-### FluidR3 Mono GM soundfont (a subset), Android asset
+* Both are compiled in `audio/midi.cpp` (MIDI playback, `FUGUE_MIDI`, on by default on every platform). Both licence texts ship with
+  the soundfont: inside the Android app (`assets/midi/TinySoundFont-LICENSE.txt`, `assets/midi/TinyMidiLoader-LICENSE.txt`) and in
+  the desktop packages (Windows `bin/midi/`, Linux `share/fugue/midi/`, macOS `Fugue.app/Contents/Resources/midi/`).
+### FluidR3 Mono GM soundfont (a subset), shipped with the Android app and the desktop packages
 
-* Files: `packaging/android/assets/midi/fugue-gm.sf3` (shipped inside the Android app), licence and copyright text in
+* Files: `packaging/android/assets/midi/fugue-gm.sf3` (inside the Android app, and in the desktop packages next to the executable: see above), licence and copyright text in
   `packaging/android/assets/midi/FluidR3Mono_License.md` (shipped with it), the tool that made it in `packaging/android/midi/subset_soundfont.py`.
 * What: 22 presets of the General MIDI soundfont FluidR3 Mono (SF3), cut from the 14.6 MB original so the synth, which
   decodes every sample to float at load, fits in a phone's memory: GM programs 9, 13, 14, 21, 22, 32, 40, 45, 46, 48,
@@ -50,6 +51,14 @@ issue.
 * Authors: Frank Wen (FluidR3 GM, Copyright (c) 2000-2002, 2008), Michael Cowgill (mono version, 2014-16), Ethan Winer
   (Temple Blocks, 2002), Michael Schorsch (Drumline Percussion, 2016). Licence: MIT. The acknowledgements and copyright
   notices must stay with any derivative work; they are in the licence file shipped next to the soundfont.
+### dr_mp3 (MP3 decoder, built on minimp3)
+
+* Files: `audio/third_party/dr_mp3.h` (unmodified apart from line endings), licence text in `audio/third_party/dr_mp3-LICENSE`;
+  compiled in `audio/mp3.cpp` (`FUGUE_MP3`, on by default on every platform).
+* What: a single-header MP3 decoder, v0.7.5 (https://github.com/mackron/dr_libs), whose decoding core is minimp3
+  (https://github.com/lieff/minimp3). Author: David Reid; minimp3: lieff and contributors.
+* Licence: dr_mp3 is your choice of **public domain (Unlicense)** or **MIT No Attribution**; minimp3 is **CC0**. No notice
+  is required; the text is kept anyway (`assets/media/dr_mp3-LICENSE.txt` in the Android app).
 ### Bitmap-font advance widths, derived from Wine's fonts
 
 * Owner: the Wine project. Licence: LGPL-2.1-or-later.
@@ -137,7 +146,11 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 * libopenmpt (optional, `FUGUE_OPENMPT`), OpenMPT developers: BSD-3-Clause, Copyright (c) 2004-2024 OpenMPT Project
   Developers and Contributors, and 1997-2003 Olivier Lapicque. Linked when found; built from the pinned release tarball and bundled
   in the Flatpak (`packaging/flatpak/io.github.toomykins.Fugue.yml`).
-
+  On Android it is linked statically (`FUGUE_OPENMPT=ON`) from the vcpkg port with a Fugue overlay
+  (`packaging/android/vcpkg/ports/libopenmpt`, triplet `packaging/android/vcpkg/triplets/arm64-android-rel.cmake`) that builds
+  libopenmpt 0.8.7 **without mpg123 (LGPL-2.1), libogg and libvorbis**: MOD/S3M/XM/IT and the other tracker formats play, MP3- and
+  Vorbis-compressed module samples and `.mo3` do not. The only other dependency is the Android system's zlib. Its BSD-3-Clause
+  text ships in the app as `assets/media/libopenmpt-LICENSE.txt`.
 ## Other files worth knowing about
 
 * `pager/dsargv.h` reproduces the observable behaviour of DreamSeeker's command-line parsing; it contains no BYOND

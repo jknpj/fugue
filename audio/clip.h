@@ -32,6 +32,9 @@ struct Clip {
     std::vector<float> samples;
     std::string format;  // "ogg", "wav", "mod", ... - reporting only
     std::function<std::unique_ptr<Stream>(bool loop)> open;
+    // Where a LOOPING voice wraps, in frames (0 = at the end). A synthesised clip (MIDI) is rendered with its release tail,
+    // which a one-shot plays out but a loop must not: its period is the song's length.
+    size_t loopFrames = 0;
     size_t sourceBytes = 0;  // what `open` holds (the module file), for the clip cache's budget
     bool streamed() const { return bool(open); }
     size_t frames() const { return channels > 0 ? samples.size() / size_t(channels) : 0; }
@@ -50,6 +53,9 @@ std::shared_ptr<const Clip> decode(ByteSpan b, std::string* err = nullptr, bool*
 
 std::shared_ptr<const Clip> decodeWav(ByteSpan b, std::string* err, bool* unsupported);
 std::shared_ptr<const Clip> decodeOgg(ByteSpan b, std::string* err);
+// MP3 (dr_mp3), decoded whole. Refused as unsupported when built without FUGUE_MP3 (audio/CMakeLists.txt).
+std::shared_ptr<const Clip> decodeMp3(ByteSpan b, std::string* err, bool* unsupported);
+bool mp3Decoder();  // this build plays MP3
 // A tracker module as a streamed Clip. Refused as unsupported when this build has no libopenmpt (FUGUE_OPENMPT,
 // audio/CMakeLists.txt).
 std::shared_ptr<const Clip> decodeModule(ByteSpan b, const std::string& kind, std::string* err, bool* unsupported);
