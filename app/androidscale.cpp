@@ -8,6 +8,7 @@
 #include <QGuiApplication>
 #include <QInputMethod>
 #include <QMetaObject>
+#include <QJniEnvironment>
 #include <QJniObject>
 #include <QPointer>
 #include <QScreen>
@@ -19,6 +20,7 @@
 #include <algorithm>
 #include <cmath>
 #include "app/androiddiag.h"
+#include "shell/imeinset.h"
 #include "shell/skinwindow.h"
 
 namespace fugue::app {
@@ -125,7 +127,8 @@ void androidApplyFitScale() {
     // largest (WindowMetrics can report the size without the cutout strip). The cutout is logged, not subtracted.
     const int cutW = m.usableW + m.cutL + m.cutR, cutH = m.usableH + m.cutT + m.cutB;
     const int fullW = std::max({std::max(m.fullW, m.fullH), std::max(m.contentW, m.contentH), std::max(cutW, cutH)});
-    const int fullH = std::max({std::min(m.fullW, m.fullH), std::min(m.contentW, m.contentH), std::min(cutW, cutH)});    const int usableW = fullW;
+    const int fullH = std::max({std::min(m.fullW, m.fullH), std::min(m.contentW, m.contentH), std::min(cutW, cutH)});
+    const int usableW = fullW;
     const int usableH = fullH;
     const double logicalW = double(usableW) / m.density;
     const double logicalH = double(usableH) / m.density;
@@ -346,38 +349,116 @@ void androidFillWindow(QWidget* window, const char* why) {
     }
 }
 
+namespace {
+// Soft keyboard -> SkinWindow bottom inset. Signals (all feed imeSignal, which debounces):
+//   source=insets  Java WindowInsets.Type.ime() on API 30+ (native px; also sees WebView text fields)
+//   source=layout  Java visible-display-frame comparison on API 28-29 (native px)
+//   source=qt      QInputMethod::keyboardRectangle(), raw NATIVE px (qandroidinputcontext.cpp keyboardRect() ->
+//                  QtAndroidInput::softwareKeyboardRect(), no QHighDpi), converted here with the window's DPR
+// The inset is the larger of the Java and Qt values; shell/imeinset.h holds the (tested) unit math.
+struct ImeState {
+    QPointer<shell::SkinWindow> win;
+    int javaNative = 0;
+    bool javaVisible = false;
+    int javaSource = -1;
+    QTimer* debounce = nullptr;
+    QString pendingSource = QStringLiteral("qt");
+    QString lastLog;
+} g_ime;
+
+constexpr const char* kImeClass = "io/github/toomykins/fugue/FugueImeInsets";
+
+void imeApply() {
+    shell::SkinWindow* w = g_ime.win.data();
+    if (!w) return;
+    QInputMethod* im = QGuiApplication::inputMethod();
+    const double dpr = w->devicePixelRatioF();
+    const bool qtVisible = im->isVisible();
+    const QRectF kb = im->keyboardRectangle();  // native px
+    const double windowTop = w->mapToGlobal(QPoint(0, 0)).y();
+    const shell::imeinset::RectF raw{kb.x(), kb.y(), kb.width(), kb.height()};
+    const shell::imeinset::RectF logical = shell::imeinset::nativeToLogical(raw, dpr);
+    const int qtInset = shell::imeinset::insetFromKeyboardRect(qtVisible, raw, dpr, windowTop, w->height());
+    const int javaInset = shell::imeinset::insetFromNativeBottom(g_ime.javaNative, g_ime.javaVisible, dpr, w->height());
+    const int inset = shell::imeinset::combine(javaInset, qtInset);
+    const int before = w->bottomInset();
+    const bool apply = shell::imeinset::worthApplying(before, inset);
+    const QString line =
+        QStringLiteral("[android] IME source=%1 height=%2 (qt=%3 java=%4 javaSrc=%5) qtVisible=%6 rawRectPx=%7,%8 %9x%10 "
+                       "logicalRect=%11,%12 %13x%14 javaPx=%15 dpr=%16 window=%17x%18@y%19 was=%20 applied=%21")
+            .arg(g_ime.pendingSource)
+            .arg(inset)
+            .arg(qtInset)
+            .arg(javaInset)
+            .arg(g_ime.javaSource)
+            .arg(qtVisible ? 1 : 0)
+            .arg(raw.x, 0, 'f', 0)
+            .arg(raw.y, 0, 'f', 0)
+            .arg(raw.w, 0, 'f', 0)
+            .arg(raw.h, 0, 'f', 0)
+            .arg(logical.x, 0, 'f', 1)
+            .arg(logical.y, 0, 'f', 1)
+            .arg(logical.w, 0, 'f', 1)
+            .arg(logical.h, 0, 'f', 1)
+            .arg(g_ime.javaNative)
+            .arg(dpr, 0, 'f', 3)
+            .arg(w->width())
+            .arg(w->height())
+            .arg(int(windowTop))
+            .arg(before)
+            .arg(apply ? 1 : 0);
+    if (line != g_ime.lastLog) {
+        g_ime.lastLog = line;
+        androidDiagCheckpoint(line);
+    }
+    if (apply) w->setBottomInset(inset);
+}
+
+void imeSignal(const QString& source) {
+    shell::SkinWindow* w = g_ime.win.data();
+    if (!w) return;
+    g_ime.pendingSource = source;
+    if (!g_ime.debounce) {
+        g_ime.debounce = new QTimer(w);
+        g_ime.debounce->setSingleShot(true);
+        g_ime.debounce->setInterval(60);  // coalesce the burst a keyboard animation produces
+        QObject::connect(g_ime.debounce, &QTimer::timeout, g_ime.debounce, [] { imeApply(); });
+    }
+    g_ime.debounce->start();
+}
+
+void JNICALL jniImeInset(JNIEnv*, jclass, jint px, jboolean visible, jint source) {
+    if (!qApp) return;
+    QMetaObject::invokeMethod(
+        qApp,
+        [px, visible, source] {
+            g_ime.javaNative = int(px);
+            g_ime.javaVisible = visible == JNI_TRUE;
+            g_ime.javaSource = int(source);
+            imeSignal(source == 0 ? QStringLiteral("insets") : QStringLiteral("layout"));
+        },
+        Qt::QueuedConnection);
+}
+}  // namespace
+
 void androidWatchIme(shell::SkinWindow* window) {
     if (!window) return;
+    g_ime.win = window;
     QInputMethod* im = QGuiApplication::inputMethod();
-    QPointer<shell::SkinWindow> guard(window);
     // The window is fullscreen/edge to edge and the soft input mode is adjustNothing, so nothing resizes it for the
-    // keyboard: the skin client is laid out above the keyboard rectangle Qt reports (QtInputDelegate.keyboardGeometryChanged).
-    auto update = [guard, im](const char* why) {
-        if (!guard) return;
-        const bool visible = im->isVisible();
-        const QRectF kb = im->keyboardRectangle();
-        int inset = 0;
-        if (visible && kb.height() > 0.0) {
-            const QPoint topLeft = guard->mapFromGlobal(kb.topLeft().toPoint());
-            inset = std::clamp(guard->height() - topLeft.y(), 0, int(guard->height() * 0.75));
-        }
-        const int before = guard->bottomInset();
-        guard->setBottomInset(inset);
-        androidDiagCheckpoint(QStringLiteral("[android] IME %1: visible=%2 keyboardRect=%3,%4 %5x%6 inset=%7 (was %8) "
-                                             "window=%9x%10")
-                                  .arg(QString::fromLatin1(why))
-                                  .arg(visible ? 1 : 0)
-                                  .arg(kb.x(), 0, 'f', 0)
-                                  .arg(kb.y(), 0, 'f', 0)
-                                  .arg(kb.width(), 0, 'f', 0)
-                                  .arg(kb.height(), 0, 'f', 0)
-                                  .arg(inset)
-                                  .arg(before)
-                                  .arg(guard->width())
-                                  .arg(guard->height()));
-    };
-    QObject::connect(im, &QInputMethod::keyboardRectangleChanged, window, [update] { update("keyboardRectangleChanged"); });
-    QObject::connect(im, &QInputMethod::visibleChanged, window, [update] { update("visibleChanged"); });
+    // keyboard: the skin client is laid out above it. Qt's signal covers Qt widgets; the Java signal also covers WebView
+    // text fields (Qt is not told about those keyboards).
+    QObject::connect(im, &QInputMethod::keyboardRectangleChanged, window, [] { imeSignal(QStringLiteral("qt")); });
+    QObject::connect(im, &QInputMethod::visibleChanged, window, [] {
+        imeSignal(QStringLiteral("qt"));
+        QJniObject::callStaticMethod<void>(kImeClass, "probe", "()V");  // API 28-29 layout probe / insets re-read
+    });
+    static const JNINativeMethod methods[] = {
+        {const_cast<char*>("nativeImeInset"), const_cast<char*>("(IZI)V"), reinterpret_cast<void*>(jniImeInset)}};
+    QJniEnvironment env;
+    if (!env.registerNativeMethods(kImeClass, methods, 1))
+        androidDiagCheckpoint(QStringLiteral("[android] IME native registration failed for %1").arg(QString::fromLatin1(kImeClass)));
+    QJniObject::callStaticMethod<void>(kImeClass, "flushPending", "()V");
 }
 namespace {
 // Debug aid: Qt re-shows the system bars (showNormal) whenever a REGULAR top-level window (not Popup/Dialog/Sheet) is shown

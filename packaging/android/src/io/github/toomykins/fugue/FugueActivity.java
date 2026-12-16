@@ -27,6 +27,7 @@ public class FugueActivity extends QtActivity {
         setTheme(R.style.FugueTheme);
         super.onCreate(savedInstanceState);
         FugueGamepadInput.install(getApplicationContext());
+        FugueImeInsets.install(this);
         applyFullscreenNow();
         scheduleFullscreenReapply();
     }
@@ -41,6 +42,7 @@ public class FugueActivity extends QtActivity {
     @Override
     protected void onResume() {
         super.onResume();
+        FugueImeInsets.install(this);
         applyFullscreenNow();
         scheduleFullscreenReapply();
     }

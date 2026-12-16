@@ -283,6 +283,7 @@ if(TARGET clientmenu_test)
 endif()
 fugue_shell_test(shell_input    input_test)       # keys -> their macro bindings only, command routing
 fugue_shell_test(shell_popupgeometry  popupgeometry_test)  # Android popup sheet: device px -> logical once, clamp inside client
+fugue_shell_test(shell_imeinset  imeinset_test)  # Android keyboard inset: native px -> logical once, docked/floating/hidden
 fugue_shell_test(shell_logredact  logredact_test)  # Android Logs/Copy redaction: accounts and secrets go, diagnostics stay
 fugue_shell_test(shell_gamepad  gamepadmap_test)  # pure gamepad mapping: deadzone/hysteresis, direction diff, zoom repeat
 fugue_shell_test(shell_screenshot screenshot_test) # PNG saves, naming, default screenshot controls

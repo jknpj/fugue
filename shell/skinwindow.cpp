@@ -319,6 +319,8 @@ void SkinWindow::setBottomInset(int px) {
     px = std::max(0, px);
     if (px == bottomInset()) return;
     setProperty("fugueBottomInset", px);
+    if (status_ && !status_->isHidden())  // the status strip rides above the keyboard, with the client it belongs to
+        status_->setGeometry(0, std::max(0, height() - px - kStatusBarH), width(), kStatusBarH);
     if (!live_ || !live_->loaded()) return;
     live_->setClient(width(), clientHeight());
     syncFromLive();
@@ -356,7 +358,7 @@ void SkinWindow::syncStatusBar(const skin::SkinSnapshot& s) {
         status_->setFont(skinMenuFont());
         status_->setText(hoverName_);
     }
-    status_->setGeometry(0, std::max(0, height() - kStatusBarH), width(), kStatusBarH);
+    status_->setGeometry(0, std::max(0, height() - bottomInset() - kStatusBarH), width(), kStatusBarH);  // above the keyboard
     status_->show();
     live_->setStatusStrip(kStatusBarH);  // a zero `size` fills over it (liveskin.cpp applyGeometryLocked)
 }
@@ -1335,7 +1337,7 @@ void SkinWindow::resizeEvent(QResizeEvent* e) {
         normalClient_ = QSize(width(), std::max(0, height() - chromeHeight()));
     if (bar_ && !bar_->isHidden()) bar_->setGeometry(0, 0, width(), bar_->sizeHint().height());
     if (status_ && !status_->isHidden())
-        status_->setGeometry(0, std::max(0, height() - kStatusBarH), width(), kStatusBarH);
+        status_->setGeometry(0, std::max(0, height() - bottomInset() - kStatusBarH), width(), kStatusBarH);  // above the keyboard
     if (!live_->loaded()) return;
     live_->setClient(width(), clientHeight());
     syncFromLive();
