@@ -1,0 +1,337 @@
+#include <QDir>
+#include <QFile>
+#include <QtTest>
+#include <chrono>
+#include <cmath>
+#ifdef _WIN32
+#define PSAPI_VERSION 2
+#include <windows.h>
+#include <psapi.h>
+#endif
+#include "tests/testmain.h"
+#include "audio/clip.h"
+#include "audio/midi.h"
+#include "audio/mixer.h"
+
+using namespace fugue::audio;
+using fugue::ByteSpan;
+using fugue::Bytes;
+
+// moc does not see the build's FUGUE_HAVE_MIDI, so every slot always exists and skips itself when it does not apply.
+#if FUGUE_HAVE_MIDI
+#define NEEDS_MIDI()
+#else
+#define NEEDS_MIDI() QSKIP("built without FUGUE_MIDI")
+#endif
+
+namespace {
+QString dataFile(const char* name) {
+    return QString::fromUtf8(FUGUE_TEST_DATA_DIR) + "/midi/" + name;
+}
+Bytes readBytes(const QString& path) {
+    QFile f(path);
+    if (!f.open(QIODevice::ReadOnly)) return {};
+    const QByteArray b = f.readAll();
+    return Bytes(b.begin(), b.end());
+}
+ByteSpan span(const Bytes& b) { return ByteSpan(b.data(), b.size()); }
+std::string sf2() { return dataFile("test.sf2").toStdString(); }
+
+// A Standard MIDI File, format 0, 480 ticks per quarter at 120 bpm (960 ticks per second).
+Bytes smf(const std::vector<std::pair<unsigned, std::vector<uint8_t>>>& events) {
+    Bytes trk = {0x00, 0xff, 0x51, 0x03, 0x07, 0xa1, 0x20};
+    unsigned last = 0;
+    for (const auto& e : events) {
+        unsigned d = e.first - last;
+        last = e.first;
+        uint8_t v[5];
+        int n = 0;
+        v[n++] = d & 0x7f;
+        while (d >>= 7) v[n++] = uint8_t((d & 0x7f) | 0x80);
+        while (n) trk.push_back(v[--n]);
+        trk.insert(trk.end(), e.second.begin(), e.second.end());
+    }
+    trk.insert(trk.end(), {0x00, 0xff, 0x2f, 0x00});
+    Bytes o = {'M', 'T', 'h', 'd', 0, 0, 0, 6, 0, 0, 0, 1, 0x01, 0xe0, 'M', 'T', 'r', 'k'};
+    for (int s = 24; s >= 0; s -= 8) o.push_back(uint8_t(trk.size() >> s));
+    o.insert(o.end(), trk.begin(), trk.end());
+    return o;
+}
+// One note of `program` on `channel`, 0.5 s.
+Bytes oneNote(int program, int channel = 0, int key = 69) {
+    return smf({{0, {uint8_t(0xc0 | channel), uint8_t(program)}},
+                {0, {uint8_t(0x90 | channel), uint8_t(key), 100}},
+                {480, {uint8_t(0x80 | channel), uint8_t(key), 0}}});
+}
+
+float peak(const std::vector<float>& v, size_t from, size_t to) {  // frames [from,to), left channel
+    float p = 0;
+    for (size_t i = from; i < to && i * 2 < v.size(); i++) p = std::max(p, std::abs(v[i * 2]));
+    return p;
+}
+// Reads a Stream to its end (or `maxFrames`) in uneven chunks, like the mixer does.
+std::vector<float> readAll(Stream& s, int rate, size_t maxFrames) {
+    std::vector<float> all;
+    std::vector<float> buf(2 * 1000);
+    while (all.size() / 2 < maxFrames) {
+        const size_t want = std::min<size_t>(1000, maxFrames - all.size() / 2);
+        const size_t n = s.read(rate, want, buf.data());
+        all.insert(all.end(), buf.begin(), buf.begin() + long(n) * 2);
+        if (n < want) break;
+    }
+    return all;
+}
+}  // namespace
+
+class AudioMidiTest : public QObject {
+    Q_OBJECT
+private slots:
+    void cleanup() { resetMidiForTests(); }
+
+    void refusedWhenBuiltWithoutMidi() {
+        if (midiDecoder()) QSKIP("MIDI is built in");
+        const Bytes note = readBytes(dataFile("note.mid"));
+        QVERIFY(!note.empty());
+        std::string err;
+        bool unsupported = false;
+        QVERIFY(!decode(span(note), &err, &unsupported));
+        QVERIFY(unsupported);
+        QVERIFY2(err.find("midi") != std::string::npos, err.c_str());
+    }
+
+    void refusedWithoutASoundfontAndAsksOnce() {
+        NEEDS_MIDI();
+        const Bytes note = readBytes(dataFile("note.mid"));
+        QVERIFY(!note.empty());
+        QVERIFY(midiDecoder());
+        int asked = 0;
+        setMidiSoundfontProvider([&](std::string* why) {
+            asked++;
+            *why = "test: none here";
+            return std::string();
+        });
+        std::string err;
+        bool unsupported = false;
+        QVERIFY(!decode(span(note), &err, &unsupported));
+        QVERIFY(unsupported);
+        QVERIFY2(err.find("no soundfont") != std::string::npos, err.c_str());
+        QVERIFY(!decode(span(note), &err, &unsupported));
+        QVERIFY(unsupported);
+        QCOMPARE(asked, 1);  // one-time: not retried per clip
+        // No provider at all behaves the same.
+        resetMidiForTests();
+        QVERIFY(!decode(span(note), &err, &unsupported));
+        QVERIFY(unsupported);
+    }
+    void unreadableSoundfontIsRefusedNotCrashed() {
+        NEEDS_MIDI();
+        const Bytes note = readBytes(dataFile("note.mid"));
+        setMidiSoundfontProvider([](std::string*) { return dataFile("note.mid").toStdString(); });  // not a font
+        std::string err;
+        bool unsupported = false;
+        QVERIFY(!decodeMidi(span(note), &err, &unsupported));
+        QVERIFY(unsupported);
+        QVERIFY2(err.find("no soundfont") != std::string::npos, err.c_str());
+    }
+
+    void shortNoteIsRenderedToPcm() {
+        NEEDS_MIDI();
+        setMidiSoundfontProvider([](std::string*) { return sf2(); });
+        const Bytes note = readBytes(dataFile("note.mid"));
+        std::string err;
+        bool unsupported = true;
+        auto c = decode(span(note), &err, &unsupported);
+        QVERIFY2(c, err.c_str());
+        QVERIFY(!unsupported);
+        QVERIFY(!c->streamed());
+        QCOMPARE(c->format, std::string("midi"));
+        QCOMPARE(c->rate, kMidiRate);
+        QCOMPARE(c->channels, 2);
+        // 0.5 s note + the 100 ms release (chunked to 512 frames), not the 4 s tail cap.
+        const size_t f = c->frames();
+        QVERIFY2(f >= size_t(0.5 * kMidiRate), qPrintable(QString::number(f)));
+        QVERIFY2(f <= size_t(0.75 * kMidiRate), qPrintable(QString::number(f)));
+        const float p = peak(c->samples, 2000, 20000);
+        QVERIFY2(p > 0.05f && p < 1.0f, qPrintable(QString::number(p)));
+        // The pitch is the soundfont's A4: 441 Hz = about 132 positive-going zero crossings in 0.3 s.
+        int crossings = 0;
+        for (size_t i = 4000; i < 4000 + size_t(0.3 * kMidiRate); i++)
+            if (c->samples[(i - 1) * 2] < 0.f && c->samples[i * 2] >= 0.f) crossings++;
+        QVERIFY2(crossings >= 128 && crossings <= 137, qPrintable(QString::number(crossings)));
+    }
+    void prerenderedClipLoopsInTheMixer() {
+        NEEDS_MIDI();
+        setMidiSoundfontProvider([](std::string*) { return sf2(); });
+        const Bytes note = readBytes(dataFile("note.mid"));
+        auto c = decode(span(note));
+        QVERIFY(c);
+        Mixer m(48000);
+        Cmd cmd;
+        cmd.channel = 1;
+        cmd.clip = c;
+        cmd.volume = 1;
+        cmd.repeat = kRepeatLoop;
+        m.apply(cmd);
+        std::vector<float> out(2 * 48000 * 4);
+        for (size_t at = 0; at < 48000 * 4; at += 1024)
+            m.render(out.data() + at * 2, std::min<size_t>(1024, 48000 * 4 - at));
+        // The clip is ~0.6 s; seconds 3-4 are only sounding if it wrapped around.
+        QVERIFY2(peak(out, 48000 * 3, 48000 * 4) > 0.05f, "a looped MIDI clip must keep sounding");
+        QCOMPARE(m.active(), size_t(1));
+    }
+
+    void longFileStreamsAndEnds() {
+        NEEDS_MIDI();
+        setMidiSoundfontProvider([](std::string*) { return sf2(); });
+        const Bytes lng = readBytes(dataFile("long.mid"));
+        std::string err;
+        auto c = decode(span(lng), &err);
+        QVERIFY2(c, err.c_str());
+        QVERIFY(c->streamed());
+        QVERIFY(c->samples.empty());
+        auto s = c->open(false);
+        QVERIFY(s);
+        const int rate = 48000;
+        const std::vector<float> all = readAll(*s, rate, size_t(rate) * 60);
+        const double secs = double(all.size() / 2) / rate;
+        QVERIFY2(secs >= 40.5 && secs <= 41.0, qPrintable(QString::number(secs)));
+        QVERIFY(peak(all, 2000, 20000) > 0.05f);                                   // the first note
+        QVERIFY(peak(all, size_t(rate) * 5, size_t(rate) * 35) < 1e-4f);           // the silence between
+        QVERIFY(peak(all, size_t(rate) * 40, size_t(rate) * 40 + 20000) > 0.05f);  // the last note
+        std::vector<float> spare(200);
+        QCOMPARE(s->read(rate, 100, spare.data()), size_t(0));  // over
+    }
+    void streamLoopsBackToTheStart() {
+        NEEDS_MIDI();
+        setMidiSoundfontProvider([](std::string*) { return sf2(); });
+        const Bytes lng = readBytes(dataFile("long.mid"));
+        auto c = decode(span(lng));
+        QVERIFY(c && c->streamed());
+        auto s = c->open(true);
+        QVERIFY(s);
+        const int rate = 48000;
+        const size_t want = size_t(rate) * 44;
+        std::vector<float> out(want * 2);
+        size_t got = 0;
+        while (got < want) {
+            const size_t n = s->read(rate, std::min<size_t>(777, want - got), out.data() + got * 2);
+            QVERIFY2(n > 0, "a looping stream never ends");
+            got += n;
+        }
+        // One pass is ~40.6 s; the first note of the second pass sounds from there on.
+        QVERIFY(peak(out, size_t(rate) * 41, size_t(rate) * 41 + 15000) > 0.05f);
+        QVERIFY(peak(out, size_t(rate) * 5, size_t(rate) * 35) < 1e-4f);  // and the middle is still empty
+    }
+    void everyVoiceHasItsOwnSynthState() {
+        NEEDS_MIDI();
+        setMidiSoundfontProvider([](std::string*) { return sf2(); });
+        const Bytes lng = readBytes(dataFile("long.mid"));
+        auto c = decode(span(lng));
+        QVERIFY(c && c->streamed());
+        auto a = c->open(false), b = c->open(false);
+        QVERIFY(a && b);
+        std::vector<float> x(2 * 24000), y(2 * 24000), z(2 * 24000);
+        QCOMPARE(a->read(48000, 24000, x.data()), size_t(24000));
+        QCOMPARE(b->read(48000, 24000, y.data()), size_t(24000));
+        QVERIFY2(x == y, "two voices of one file render identically, each from its own state");
+        a.reset();  // closing one voice must not disturb the other
+        QCOMPARE(b->read(48000, 24000, z.data()), size_t(24000));
+    }
+
+    void corruptAndEmptyFilesAreFailuresNotUnsupported() {
+        NEEDS_MIDI();
+        setMidiSoundfontProvider([](std::string*) { return sf2(); });
+        for (const char* name : {"corrupt.mid", "empty.mid"}) {
+            const Bytes b = readBytes(dataFile(name));
+            QVERIFY2(!b.empty(), name);
+            std::string err;
+            bool unsupported = true;
+            QVERIFY2(!decode(span(b), &err, &unsupported), name);
+            QVERIFY2(!unsupported, name);  // a corrupt file of a supported type is a failure, not "unsupported"
+            QVERIFY2(!err.empty(), name);
+        }
+        // Truncated mid-event: whatever tml accepts must not crash.
+        Bytes cut = readBytes(dataFile("note.mid"));
+        cut.resize(30);
+        std::string err;
+        (void)decode(span(cut), &err);
+    }
+
+    // The shipped font with the programs vg plays (skipped where the font is not in the tree).
+    void shippedSoundfontPlaysVgInstruments() {
+        NEEDS_MIDI();
+        const QString font = QString::fromUtf8(FUGUE_QT_ROOT) + "/packaging/android/assets/midi/fugue-gm.sf3";
+        if (!QFile::exists(font)) QSKIP("shipped soundfont not in this tree");
+        setMidiSoundfontProvider([&](std::string*) { return font.toStdString(); });
+        struct P {
+            int program;
+            const char* name;
+        };
+        // glockenspiel, xylophone, accordion, harmonica, violin, trombone, alto sax, recorder, taiko (vg instrument notes)
+        for (P p : {P{9, "glockenspiel"}, P{13, "xylophone"}, P{21, "accordion"}, P{22, "harmonica"}, P{40, "violin"},
+                    P{57, "trombone"}, P{65, "saxophone"}, P{74, "recorder"}, P{116, "taiko"}}) {
+            const Bytes b = oneNote(p.program, 0, p.program == 116 ? 45 : 60);
+            std::string err;
+            auto c = decode(span(b), &err);
+            QVERIFY2(c, (std::string(p.name) + ": " + err).c_str());
+            QVERIFY2(peak(c->samples, 0, c->frames()) > 0.02f, p.name);
+        }
+        const Bytes drums = smf({{0, {0x99, 38, 110}}, {240, {0x89, 38, 0}}});  // channel 10, snare
+        auto d = decode(span(drums));
+        QVERIFY(d);
+        QVERIFY(peak(d->samples, 0, d->frames()) > 0.02f);
+    }
+
+    // Real vg files through the shipped font, when FUGUE_VG_DIR points at a vgstation13 checkout (skipped otherwise):
+    // an instrument note renders to PCM, and the 4-minute Christmas lobby tune streams faster than real time.
+    void vgFilesThroughTheShippedFont() {
+        NEEDS_MIDI();
+        const QByteArray vg = qgetenv("FUGUE_VG_DIR");
+        const QString font = QString::fromUtf8(FUGUE_QT_ROOT) + "/packaging/android/assets/midi/fugue-gm.sf3";
+        if (vg.isEmpty() || !QFile::exists(font)) QSKIP("set FUGUE_VG_DIR to a vgstation13 checkout");
+        setMidiSoundfontProvider([&](std::string*) { return font.toStdString(); });
+        auto residentMb = [] {
+#ifdef _WIN32
+            PROCESS_MEMORY_COUNTERS pmc{};
+            K32GetProcessMemoryInfo(GetCurrentProcess(), &pmc, sizeof pmc);
+            return double(pmc.WorkingSetSize) / 1048576.0;
+#else
+            return 0.0;
+#endif
+        };
+        const double before = residentMb();
+        const Bytes note = readBytes(QString::fromUtf8(vg) + "/sound/instruments/violin/An3.mid");
+        QVERIFY(!note.empty());
+        std::string err;
+        auto n = decode(span(note), &err);
+        QVERIFY2(n, err.c_str());
+        qInfo("violin An3.mid: %zu frames, peak %.3f; working set %.0f -> %.0f MB (soundfont loaded)", n->frames(),
+              double(peak(n->samples, 0, n->frames())), before, residentMb());
+        QVERIFY(peak(n->samples, 0, n->frames()) > 0.02f);
+        const Bytes santa = readBytes(QString::fromUtf8(vg) + "/sound/music/xmas/scape_santa.mid");
+        QVERIFY(!santa.empty());
+        auto c = decode(span(santa), &err);
+        QVERIFY2(c, err.c_str());
+        QVERIFY(c->streamed());
+        auto s = c->open(true);
+        QVERIFY(s);
+        const int rate = 48000;
+        std::vector<float> buf(2 * 1024);
+        double loudest = 0;
+        size_t frames = 0;
+        const auto t0 = std::chrono::steady_clock::now();
+        while (frames < size_t(rate) * 60) {
+            const size_t got = s->read(rate, 1024, buf.data());
+            QVERIFY(got == 1024);
+            for (size_t i = 0; i < got * 2; i++) loudest = std::max(loudest, double(std::abs(buf[i])));
+            frames += got;
+        }
+        const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+        qInfo("scape_santa.mid: rendered 60 s of audio in %.2f s (%.0fx real time), peak %.2f, working set %.0f MB", secs,
+              60.0 / secs, loudest, residentMb());
+        QVERIFY2(loudest > 0.05, "the lobby tune must sound");
+        QVERIFY2(secs < 30.0, "streaming must be faster than real time");
+    }};
+
+FUGUE_TEST_GUILESS_MAIN(AudioMidiTest)
+#include "audio_midi_test.moc"

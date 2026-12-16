@@ -1,12 +1,17 @@
 #include "app/androidaudio.h"
 #ifdef Q_OS_ANDROID
 #include <QCoreApplication>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QStandardPaths>
 #include <QGuiApplication>
 #include <QtCore/qcoreapplication_platform.h>
 #include <QtCore/qjnienvironment.h>
 #include <QtCore/qjniobject.h>
 #include <jni.h>
 #include "audio/gate.h"
+#include "audio/midi.h"
 #include "audio/note.h"
 
 namespace fugue::app {
@@ -49,6 +54,31 @@ void JNICALL jniFocusChanged(JNIEnv*, jclass, jint change) {
     audio::note("android focus: change " + std::to_string(int(change)) + " -> state " +
                 std::to_string(int(g.focus().state())) + (g.shouldPlay() ? " (playing)" : " (paused)"));
 }
+// The General MIDI soundfont ships as an APK asset (packaging/android/assets/midi). TinySoundFont reads a file, so the
+// first MIDI clip copies it to app storage (once per install/update: the size is the freshness check) and returns that path.
+// Runs on the audio decoder thread, never at startup.
+std::string midiSoundfontPath(std::string* why) {
+    const QString asset = QStringLiteral("assets:/midi/fugue-gm.sf3");
+    QFile src(asset);
+    if (!src.exists()) {
+        if (why) *why = "asset missing: " + asset.toStdString();
+        return {};
+    }
+    const QString dir = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + QStringLiteral("/midi");
+    QDir().mkpath(dir);
+    const QString dst = dir + QStringLiteral("/fugue-gm.sf3");
+    if (QFileInfo(dst).size() != src.size()) {
+        QFile::remove(dst);
+        const QString tmp = dst + QStringLiteral(".part");
+        QFile::remove(tmp);
+        if (!src.copy(tmp) || !QFile::rename(tmp, dst)) {
+            if (why) *why = "cannot copy the soundfont to " + dst.toStdString() + ": " + src.errorString().toStdString();
+            return {};
+        }
+    }
+    return dst.toStdString();
+}
+
 const JNINativeMethod kNativeMethods[] = {
     {const_cast<char*>("nativeFocusChanged"), const_cast<char*>("(I)V"), reinterpret_cast<void*>(jniFocusChanged)},
 };
@@ -64,6 +94,7 @@ void androidInstallAudio() {
     audio::PlayGate& g = audio::PlayGate::instance();
     g.setAppState(int(QGuiApplication::applicationState()));
     g.setFocusHook(&focusHook);
+    audio::setMidiSoundfontProvider(&midiSoundfontPath);
     QObject::connect(qApp, &QGuiApplication::applicationStateChanged, qApp, [](Qt::ApplicationState s) {
         audio::PlayGate::instance().setAppState(int(s));
         audio::note(std::string("android app state -> ") + stateName(int(s)));

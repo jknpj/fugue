@@ -45,3 +45,15 @@ if(NOT _fugue_openmpt STREQUAL "OFF")
     message(FATAL_ERROR "fugue-qt: FUGUE_OPENMPT=${FUGUE_OPENMPT} but libopenmpt was not found (pkg-config libopenmpt)")
   endif()
 endif()
+
+# MIDI (audio/midi.cpp): Standard MIDI Files rendered by the vendored TinySoundFont from a General MIDI soundfont the
+# platform supplies (Android ships one as an asset). ON on Android, OFF elsewhere so desktop behaviour is unchanged;
+# desktop builds can opt in with -DFUGUE_MIDI=ON (they then need setMidiSoundfontProvider to point at an SF2/SF3).
+if(ANDROID)
+  option(FUGUE_MIDI "MIDI playback through TinySoundFont" ON)
+else()
+  option(FUGUE_MIDI "MIDI playback through TinySoundFont" OFF)
+endif()
+if(FUGUE_MIDI)
+  target_compile_definitions(fugue_audio PRIVATE FUGUE_HAVE_MIDI=1)
+endif()

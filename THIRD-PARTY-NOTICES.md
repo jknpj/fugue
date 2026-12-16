@@ -15,6 +15,30 @@ issue.
 * Author: Sean Barrett. Licence: dual-licensed, your choice of MIT or public domain (Unlicense). The full text of both is at the end of
   `stb_vorbis.c`. Copyright (c) 2017 Sean Barrett.
 
+### TinySoundFont and TinyMidiLoader
+
+* Files: `audio/third_party/tsf.h`, `audio/third_party/tml.h` (unmodified apart from line endings), licence text in
+  `audio/third_party/TinySoundFont-LICENSE`; compiled in `audio/midi.cpp` (MIDI playback, `FUGUE_MIDI`).
+* What: a SoundFont2/SF3 synthesizer and a Standard MIDI File parser (https://github.com/schellingb/TinySoundFont,
+  master as of 2026-12). SDL-free single-header libraries.
+* Author: Bernhard Schelling (based on SFZero by Steve Folta). Licence: MIT. Copyright (C) 2017-2023 Bernhard Schelling.
+
+### FluidR3 Mono GM soundfont (a subset), Android asset
+
+* Files: `packaging/android/assets/midi/fugue-gm.sf3` (shipped inside the Android app), licence and copyright text in
+  `packaging/android/assets/midi/FluidR3Mono_License.md`, the tool that made it in `packaging/android/midi/subset_soundfont.py`.
+* What: 22 presets of the General MIDI soundfont FluidR3 Mono (SF3), cut from the 14.6 MB original so the synth, which
+  decodes every sample to float at load, fits in a phone's memory: GM programs 9, 13, 14, 21, 22, 32, 40, 45, 46, 48,
+  49, 52, 57, 60, 65, 72, 74, 79, 98, 115 and 116 plus the standard drum kit. Nothing else was changed (samples, loops,
+  envelopes and the soundfont's own INFO/copyright text are kept). A MIDI program outside that list is not guaranteed to
+  sound as itself.
+* Source: https://github.com/musescore/MuseScore/blob/v2.3.2/share/sound/FluidR3Mono_GM.sf3 (14,563,174 bytes, SHA-256
+  `CFCD66D89E8386823400ECA64934B14FBEA7BF48BA1F00D21189AF1262794EC2`); licence text:
+  https://github.com/musescore/MuseScore/blob/v2.3.2/share/sound/FluidR3Mono_License.md. Subset: 3,299,532 bytes, SHA-256
+  `420F67267776D8BDDE94CA16EB51F69843F67794B1611528CAB6F37F6BD75650`.
+* Authors: Frank Wen (FluidR3 GM, Copyright (c) 2000-2002, 2008), Michael Cowgill (mono version, 2014-16), Ethan Winer
+  (Temple Blocks, 2002), Michael Schorsch (Drumline Percussion, 2016). Licence: MIT. The acknowledgements and copyright
+  notices must stay with any derivative work; they are in the licence file shipped next to the soundfont.
 ### Bitmap-font advance widths, derived from Wine's fonts
 
 * Owner: the Wine project. Licence: LGPL-2.1-or-later.

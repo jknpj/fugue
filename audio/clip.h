@@ -41,8 +41,8 @@ struct Clip {
 // or "".
 std::string sniff(ByteSpan b);
 
-// Decode by magic bytes. nullptr on failure with `err` set. `unsupported` marks a recognised-but-refused container (MIDI,
-// MP3 for now, tracker modules without libopenmpt) or an unrecognised one, as opposed to a corrupt file of a supported
+// Decode by magic bytes. nullptr on failure with `err` set. `unsupported` marks a recognised-but-refused container (MP3
+// for now; MIDI without FUGUE_MIDI or a soundfont; tracker modules without libopenmpt) or an unrecognised one, as opposed to a corrupt file of a supported
 // type. These are counted separately so unplayable sounds are reportable.
 std::shared_ptr<const Clip> decode(ByteSpan b, std::string* err = nullptr, bool* unsupported = nullptr);
 
