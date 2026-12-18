@@ -147,6 +147,13 @@ public:
     // One client-owned popup, shared with the optional menu-bar corner and retained across skin replacement.
     QMenu* clientMenu() const { return clientMenu_; }
     void toggleClientMenu();
+    // Compact mobile skin (shell/compactmode.h): whether it is on for this window, re-evaluated on a resize or when the
+    // player changes the setting. Android only unless FUGUE_COMPACT forces it.
+    bool compactActive() const { return compact_; }
+    void refreshCompact();
+    // Collapses the status pane so the chat has the whole side, or restores it; remembered across sessions.
+    void toggleStatusPane();
+    QWidget* compactMenuButton(const QString& firstButtonKey) const;
     // The system-menu button in the menu bar's top-left corner (nullptr until the skin has a menu bar).
     QToolButton* systemMenuButton() const { return sysBtn_; }
     // The main window's status strip along the bottom edge, below every control (0 when the skin's `statusbar` is
@@ -234,6 +241,20 @@ private:
     std::map<std::string, QWidget*> widgets_;  // "window.name" -> widget (created lazily)
     std::map<std::string, std::string> types_;
     std::map<std::string, QWidget*> handles_;  // CHILD "window.elem" -> its SplitterHandle
+    // Compact mobile skin.
+    bool compact_ = false;
+    struct FoldedRow {
+        QWidget* button = nullptr;           // the menu button standing for the row
+        std::vector<std::string> members;    // the folded buttons' "window.name" keys, left to right
+    };
+    std::map<std::string, FoldedRow> folds_;  // by the first member's key
+    std::set<std::string> folded_;            // every folded button's key
+    void foldButtons(const skin::SkinSnapshot& s);
+    void unfoldButtons();
+    void applyCompactToPages();
+    skin::Splitter statusSplit_;
+    std::string statusPath_;
+    bool statusFirst_ = true, statusKnown_ = false, statusApplied_ = false;
     QWidget* map_ = nullptr;
     QSize mapViewSize_{0, 0};
     std::shared_ptr<MapMetrics> mapMetrics_ = std::make_shared<MapMetrics>();

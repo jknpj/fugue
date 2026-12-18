@@ -7,7 +7,9 @@
 #include <QPainter>
 #include <QStyledItemDelegate>
 #include <QMouseEvent>
+#include <QPushButton>
 #include <QTabBar>
+#include "shell/compactpopup.h"
 #include <QTableWidget>
 #include <QVBoxLayout>
 #include <cmath>
@@ -61,7 +63,15 @@ StatPanelWidget::StatPanelWidget(QWidget* parent) : QWidget(parent) {
     table_->setSelectionMode(QAbstractItemView::NoSelection);
     table_->setShowGrid(false);
     table_->setFocusPolicy(Qt::NoFocus);
+    tabButton_ = new QPushButton(this);
+    tabButton_->setObjectName("statTabDropdown");
+    tabButton_->setFocusPolicy(Qt::NoFocus);
+    tabButton_->setMinimumHeight(CompactListPopup::rowHeight(font()));
+    tabButton_->setStyleSheet("text-align:left;padding-left:12px;padding-right:12px;");
+    tabButton_->hide();
+    connect(tabButton_, &QPushButton::clicked, this, [this] { openTabList(); });
     l->addWidget(tabs_);
+    l->addWidget(tabButton_);
     l->addWidget(table_, 1);
     // QTabBar moves its own selection on a click, but the model decides which tab is selected. A change the model did
     // not make becomes a request to the server, and is undone until the model's `selected` says otherwise.
@@ -212,6 +222,7 @@ void StatPanelWidget::setView(const StatView& v) {
         for (const QString& t : v.tabs) tabs_->addTab(t);
     }
     if (v.selected >= 0 && v.selected < tabs_->count()) tabs_->setCurrentIndex(v.selected);
+    updateTabButton();
     if (rowsChanged) rebuildRows();
     setting_ = false;
     // Stock 516.1689 (tests/data/hover-world panel tabempty, pboth tabs): another tab shown under a still pointer is
@@ -224,6 +235,26 @@ void StatPanelWidget::setView(const StatView& v) {
         if (hoverInside_)
             pickHover(table_->viewport()->mapFromGlobal(QCursor::pos()), QApplication::keyboardModifiers());
     }
+}
+
+void StatPanelWidget::setCompact(bool on) {
+    if (compact_ == on) return;
+    compact_ = on;
+    tabs_->setVisible(!on);
+    tabButton_->setVisible(on);
+    updateTabButton();
+}
+void StatPanelWidget::updateTabButton() {
+    const bool has = view_.selected >= 0 && view_.selected < view_.tabs.size();
+    // U+25BE: a small down-pointing triangle, the dropdown cue.
+    tabButton_->setText((has ? view_.tabs[view_.selected] : QStringLiteral("Stats")) + QStringLiteral("  \u25BE"));
+    tabButton_->setEnabled(!view_.tabs.isEmpty());
+}
+void StatPanelWidget::openTabList() {
+    if (view_.tabs.isEmpty()) return;
+    CompactListPopup::open(tabButton_, view_.tabs, view_.selected, [this](int i) {
+        if (i >= 0 && i < view_.tabs.size() && i != view_.selected) emit tabRequested(i);
+    });
 }
 
 void StatPanelWidget::rebuildRows() {

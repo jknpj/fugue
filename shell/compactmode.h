@@ -1,0 +1,45 @@
+// Compact mobile layout: when it is on, and what Fugue remembers about it.
+//
+// It is meant for Android phones (a short or narrow screen), where the stat-tab strip, a row of skin buttons and the
+// status pane take room the chat needs. Desktop is never affected unless FUGUE_COMPACT=1 is set (a development switch
+// that forces the mode on any build; FUGUE_COMPACT=0 forces it off).
+//
+// Rule (decide()): compact is on when the build is Android (or the switch is set) and the player has not turned it
+// off in Client > Compact mobile layout, and the usable window is short or narrow: height < kMaxHeightDp (500) or
+// width < kMaxWidthDp (600), in Qt logical px, which on Android are density-independent px.
+#pragma once
+#include <QSizeF>
+#include <QString>
+
+namespace fugue::shell::compact {
+
+constexpr int kMaxHeightDp = 500;
+constexpr int kMaxWidthDp = 600;
+
+enum class Setting { Auto, Off };
+
+// The pure rule. forced: -1 unset, 0 off, 1 on (FUGUE_COMPACT).
+bool decide(bool available, int forced, Setting setting, QSizeF usableDp);
+
+// Whether this build offers the mode at all: an Android build, or FUGUE_COMPACT set to 0/1.
+bool available();
+
+// Reads and writes the settings file (settings.ini in the state directory). Without init() the state is in memory.
+void init(const QString& settingsPath);
+
+Setting setting();
+void setSetting(Setting s);
+
+// Whether pages (the stat browser script) are told compact is on: set by the window, read when a page is served.
+bool pagesActive();
+void setPagesActive(bool on);
+bool active(QSizeF usableDp);  // decide() with this build's availability, FUGUE_COMPACT and the saved setting
+
+// The status pane collapsed so the chat takes the whole side, and the split to restore it to (percent of the status
+// side, 0..100). Remembered across sessions.
+bool statusCollapsed();
+void setStatusCollapsed(bool collapsed);
+double statusRestorePct();
+void setStatusRestorePct(double pct);
+
+}  // namespace fugue::shell::compact
