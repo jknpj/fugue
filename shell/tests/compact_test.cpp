@@ -19,6 +19,7 @@
 #include "shell/skinwindow.h"
 #include "shell/statbrowsercompact.h"
 #include "shell/statpanelwidget.h"
+#include "shell/browsehost.h"
 #include "skin/compactlayout.h"
 
 using namespace fugue::shell;
@@ -26,6 +27,8 @@ using fugue::skin::ButtonInfo;
 using fugue::skin::Rect;
 
 namespace {
+QStringList g_logLines;
+void captureMessages(QtMsgType, const QMessageLogContext&, const QString& m) { g_logLines << m; }
 ButtonInfo button(const char* window, int x0, int y0, int x1, int y1) {
     ButtonInfo b;
     b.window = window;
@@ -560,7 +563,7 @@ function mk(n){ var b=document.createElement('div'); b.className='Button Button-
         auto* pane = loadPage(&host, QString::fromUtf8(f.readAll()));
         pane->setGeometry(0, 0, 412, 340);
         QTest::qWait(1200);
-        eval(pane, "window.update(JSON.stringify({type:'update', payload:{config:{title:'',status:2,interface:'tgui-panel',window:{key:'[0x1]-main',size:null,fancy:1,locked:4},client:{ckey:'x',address:'127.0.0.1',computer_id:'x',connection:'x'},user:{name:'x',ckey:'x',admin:null,age:0},revision:'',build:'',version:0,byond_version:516,byond_build:0,webview_version:''}, stat:[]}}))");
+        eval(pane, "window.update(JSON.stringify({type:'update', payload:{config:{title:'',status:2,interface:'tgui-panel',window:{key:'[0x1]-main',size:null,fancy:1,locked:4},client:{},user:{},revision:'',build:'',version:0,byond_version:516,byond_build:0,webview_version:''}, stat:[]}}))");
         QTest::qWait(200);
         eval(pane, "window.update(JSON.stringify({type:'stat/setStatTabs', payload:['Status','Faction','Admin','Ghost','IC','Mentor','Object','OOC','Preferences']}))");
         eval(pane, "window.update(JSON.stringify({type:'stat/setPanelInfomation', payload:{'Synthetic line':{type:0,text:'Synthetic stat text'}}}))");
@@ -855,6 +858,44 @@ window "chatpane"
         QVERIFY(!compact::statusCollapsed());
         compact::init(QString());
         compact::setServer(QString());
+    }
+    // The page's diag op reaches the log only in compact mode, one line, with CR/LF removed and 300 chars at most.
+    void panelDiagIsSanitisedAndOnlyInCompactMode() {
+        QTemporaryDir dir;
+        compact::init(dir.filePath("settings.ini"));
+        SkinWindow w;
+        w.resize(400, 300);
+        w.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&w));
+        QVERIFY(w.loadSkin(windowSkin()).isEmpty());
+        w.syncFromLive();
+        QVERIFY(w.compactActive());
+        BrowseHost* host = w.browseHost();
+        QVERIFY(host);
+        auto invoke = [host](const QString& op) { return QMetaObject::invokeMethod(host, "compactCommand", Q_ARG(QString, op)); };
+        g_logLines.clear();
+        QtMessageHandler prev = qInstallMessageHandler(captureMessages);
+        const bool invoked = invoke(QString("diag panel div.StatTabBackground\r\nforged line") + QString(400, QLatin1Char('A')));
+        qInstallMessageHandler(prev);
+        QVERIFY(invoked);
+        QCOMPARE(g_logLines.size(), 1);
+        QVERIFY(g_logLines[0].startsWith(QString("COMPACT-DIAG ")));
+        const QString body = g_logLines[0].mid(QString("COMPACT-DIAG ").length());
+        QCOMPARE(body.length(), 300);  // capped
+        QVERIFY(!body.contains(QLatin1Char('\n')) && !body.contains(QLatin1Char('\r')));
+        // compact off: nothing is logged
+        compact::setSetting(compact::Setting::Off);
+        qputenv("FUGUE_COMPACT", "0");
+        w.syncFromLive();
+        QVERIFY(!w.compactActive());
+        g_logLines.clear();
+        prev = qInstallMessageHandler(captureMessages);
+        const bool invokedOff = invoke(QString("diag panel div.x"));
+        qInstallMessageHandler(prev);
+        QVERIFY(invokedOff);
+        QVERIFY(g_logLines.isEmpty());
+        qputenv("FUGUE_COMPACT", "1");
+        compact::init(QString());
     }
     void windowFoldsButtonsAndTogglesTheStatusPane() {
         QTemporaryDir dir;

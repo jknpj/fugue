@@ -253,8 +253,11 @@ SkinWindow::SkinWindow(QWidget* parent) : QWidget(parent), live_(std::make_share
         else if (op == QLatin1String("panel-shown")) compact::setPageStatCollapsed(false);
         else if (op == QLatin1String("list-open")) compact::setPageListOpen(true);
         else if (op == QLatin1String("list-closed")) compact::setPageListOpen(false);
-        else if (op.startsWith(QLatin1String("diag ")))  // classes only: what compact mode matched, for Logs -> Copy
-            qWarning("COMPACT-DIAG %s", op.mid(5).toUtf8().constData());
+        else if (op.startsWith(QLatin1String("diag ")) && compactActive()) {  // classes only: what compact mode matched, for Logs -> Copy
+            QString d = op.mid(5);
+            d.remove(QLatin1Char('\r')).remove(QLatin1Char('\n'));
+            qWarning("COMPACT-DIAG %s", d.left(300).toUtf8().constData());
+        }
     });
     connect(host_, &BrowseHost::worldLink, this, &SkinWindow::worldLink);
     connect(host_, &BrowseHost::pageSource, this, &SkinWindow::pageSource);
