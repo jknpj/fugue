@@ -1,4 +1,5 @@
 #include "shell/skinwindow.h"
+#include "skin/splitgrip.h"
 #include "shell/macrodialog.h"
 #include "shell/mapmenu.h"
 #include "shell/mapwidget.h"
@@ -119,6 +120,13 @@ QColor skinColor(const std::string& v) {
 //     (x - box.x0) / (box width - 4) * 100. Dragged past the window edge, it stops at 0 or 100.
 // While the button is held this widget follows the pointer as the only feedback. The value then goes through
 // LiveSkin::setSplitter, which uses the full [0,100]% range, as does winset (skin/layout.cpp clampFrac).
+#ifdef Q_OS_ANDROID
+// On Android the panes beside a bar are drawn this far short of it (a native WebView would otherwise cover the handle's
+// touch area), and the strip they leave is painted as a grip. See skin/splitgrip.h.
+constexpr int kSplitGrip = 6;
+#else
+constexpr int kSplitGrip = 0;
+#endif
 class SplitterHandle : public QWidget {
 public:
     using Drop = std::function<void(const std::string& path, double pct)>;
@@ -166,9 +174,17 @@ protected:
         if (drop_) drop_(path_, pct);  // the relayout re-places this widget
     }
     void paintEvent(QPaintEvent*) override {
-        if (!dragging_) return;  // at rest the window background shows through the 4 px gap
-        const QRect bar = sp_.vert ? rect().adjusted(kTouchPad, 0, -kTouchPad, 0) : rect().adjusted(0, kTouchPad, 0, -kTouchPad);
-        QPainter(this).fillRect(bar, palette().color(QPalette::Dark));
+        // On desktop the window background shows through the 4 px gap at rest; on Android a grip strip is always drawn.
+        if (!dragging_ && kSplitGrip == 0) return;
+        const int inset = kTouchPad - (dragging_ ? 0 : kSplitGrip);
+        const QRect bar = sp_.vert ? rect().adjusted(inset, 0, -inset, 0) : rect().adjusted(0, inset, 0, -inset);
+        QPainter p(this);
+        p.fillRect(bar, palette().color(dragging_ ? QPalette::Dark : QPalette::Mid));
+        if (!dragging_) {  // a centre line, so the strip reads as something to drag
+            const QRect line = sp_.vert ? QRect(bar.center().x() - 1, bar.top() + bar.height() / 2 - 12, 2, 24)
+                                        : QRect(bar.left() + bar.width() / 2 - 12, bar.center().y() - 1, 24, 2);
+            p.fillRect(line, palette().color(QPalette::Dark));
+        }
     }
 
 private:
@@ -871,7 +887,12 @@ void SkinWindow::apply(const skin::SkinSnapshot& s) {
         if (w->parentWidget() != parent) w->setParent(parent);
         int top = parent == this ? menuBarHeight() : 0;
         const auto& geometry = c.type == "BUTTON" ? c.full : c.rect;
-        const QRect next(geometry.x0, geometry.y0 + top, geometry.dx(), geometry.dy());
+        QRect next(geometry.x0, geometry.y0 + top, geometry.dx(), geometry.dy());
+        if (kSplitGrip && c.type == "BROWSER") {
+            // A native WebView takes every touch over its pane: leave the splitter its grip uncovered.
+            const skin::Rect r = skin::clearOfSplitters(c.rect, c.top, s.tree.splitters, kSplitGrip);
+            next = QRect(r.x0, r.y0 + top, r.dx(), r.dy());
+        }
         w->setGeometry(next);
         if (c.type == "BUTTON") {
             // Widgets are flattened under SkinWindow rather than native pane parents.

@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <cmath>
 #include "skin/liveskin.h"
+#include "skin/splitgrip.h"
 
 using namespace fugue::skin;
 
@@ -205,6 +206,51 @@ private slots:
             QCOMPARE(vertical ? first->rect.dx() : first->rect.dy(), cut);
             QCOMPARE(vertical ? second->rect.dx() : second->rect.dy(), available - cut);
         }
+    }
+    // Android: panes are drawn short of the bar so the splitter handle's grip is not under a native WebView.
+    void gripClearsThePanesOfTheBar_data() {
+        QTest::addColumn<bool>("vertical");
+        QTest::newRow("vertical") << true;
+        QTest::newRow("horizontal") << false;
+    }
+    void gripClearsThePanesOfTheBar() {
+        QFETCH(bool, vertical);
+        LiveSkin live;
+        QCOMPARE(live.load(splitSkin(50, vertical, true)), std::string());
+        live.setClient(1000, 1000);
+        const auto snapshot = live.snapshot();
+        const auto* first = snapshot.tree.byName("first.content");
+        const auto* second = snapshot.tree.byName("second.content");
+        QVERIFY(first && second);
+        QCOMPARE(snapshot.tree.splitters.size(), size_t(1));
+        const Splitter& bar = snapshot.tree.splitters[0];
+        const int clear = 6;
+        const Rect a = clearOfSplitters(first->rect, first->top, snapshot.tree.splitters, clear);
+        const Rect b = clearOfSplitters(second->rect, second->top, snapshot.tree.splitters, clear);
+        if (vertical) {
+            QCOMPARE(a.x1, first->rect.x1 - clear);
+            QCOMPARE(b.x0, second->rect.x0 + clear);
+            QCOMPARE(b.x0 - a.x1, bar.rect.dx() + 2 * clear);  // the grip: bar plus clearance each side
+            QCOMPARE(a.y0, first->rect.y0);                    // the other axis is untouched
+            QCOMPARE(a.y1, first->rect.y1);
+        } else {
+            QCOMPARE(a.y1, first->rect.y1 - clear);
+            QCOMPARE(b.y0, second->rect.y0 + clear);
+            QCOMPARE(b.y0 - a.y1, bar.rect.dy() + 2 * clear);
+            QCOMPARE(a.x0, first->rect.x0);
+            QCOMPARE(a.x1, first->rect.x1);
+        }
+        // Nothing to clear without a bar, a pane that is not beside it, or a pane too thin to give way.
+        QCOMPARE(clearOfSplitters(first->rect, first->top, {}, clear), first->rect);
+        QCOMPARE(clearOfSplitters(first->rect, first->top, snapshot.tree.splitters, 0), first->rect);
+        Rect thin = first->rect;
+        (vertical ? thin.x0 : thin.y0) = (vertical ? thin.x1 : thin.y1) - 3;
+        const Rect kept = clearOfSplitters(thin, first->top, snapshot.tree.splitters, clear);
+        QVERIFY(!kept.empty());
+        Rect elsewhere = first->rect;
+        (vertical ? elsewhere.y0 : elsewhere.x0) = 5000;
+        (vertical ? elsewhere.y1 : elsewhere.x1) = 5100;
+        QCOMPARE(clearOfSplitters(elsewhere, first->top, snapshot.tree.splitters, clear), elsewhere);
     }
 };
 FUGUE_TEST_GUILESS_MAIN(SplitterTest)
