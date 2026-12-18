@@ -375,6 +375,7 @@ void androidDiagSetup(const QString& stateDir) {
     g_stateDir = stateDir;
     // The map diagnostics keep their last snapshot here; this run reads the previous run's before it writes its own.
     shell::mapdiag::setPersistPath(QDir(stateDir).filePath(QStringLiteral("mapdiag.txt")));
+    shell::compactdiag::setPersistPath(QDir(stateDir).filePath(QStringLiteral("compactdiag.txt")));
     const QString logPath = androidDiagLogPath(stateDir);
     g_previousRunCrashed = scanLastRunCrashed(logPath);  // before rotating/appending this run
     g_previousRun = readPreviousRun(logPath);

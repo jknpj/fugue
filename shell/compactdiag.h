@@ -5,8 +5,10 @@
 
 namespace fugue::shell::compactdiag {
 
-// Replaces the kept line, with CR/LF removed and at most 300 characters.
+// Replaces the kept line, with CR/LF removed and at most 300 characters, and writes it to the persist file.
 void set(const QString& text);
+// <stateDir>/compactdiag.txt: read once (the previous run's line), then rewritten at each set. "" disables it.
+void setPersistPath(const QString& path);
 // "===== compact diag ... =====" and the line, or empty when nothing was recorded.
 QString section();
 
