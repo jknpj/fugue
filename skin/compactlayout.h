@@ -7,6 +7,7 @@
 #include <initializer_list>
 #include <cstdlib>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace fugue::skin {
@@ -34,6 +35,7 @@ struct ButtonInfo {
     bool plain = true;       // a push button: not pushbox / checkbox
     bool hasText = false;
     bool hasCommand = false;
+    bool iconOnly = false;   // drawn from an image, no text (vg/NSV's Discord and Donate): a client that cannot draw the image shows a blank box
 };
 
 inline bool foldCandidate(const ButtonInfo& b) {
@@ -86,6 +88,31 @@ inline std::vector<std::vector<int>> foldableRows(const std::vector<ButtonInfo>&
         if (!beside) rows.push_back(std::move(row));
     }
     return rows;
+}
+
+// An icon-only button that sits in the row of a folded row (same window, the same screen row, whichever side) joins that row's
+// menu instead of staying a blank box: {button index, row index}. Without a row beside it, it stays as the skin drew it.
+inline std::vector<std::pair<int, int>> iconJoins(const std::vector<ButtonInfo>& buttons, const std::vector<std::vector<int>>& rows) {
+    std::vector<std::pair<int, int>> out;
+    for (size_t i = 0; i < buttons.size(); ++i) {
+        const ButtonInfo& b = buttons[i];
+        if (!b.iconOnly || !b.plain || !b.hasCommand || b.rect.empty() || b.rect.dy() > kRowMaxH) continue;
+        for (size_t r = 0; r < rows.size(); ++r) {
+            const ButtonInfo& first = buttons[rows[r].front()];
+            if (first.window != b.window) continue;
+            int y0 = first.rect.y0, y1 = first.rect.y1;
+            for (int k : rows[r]) {
+                y0 = std::min(y0, buttons[k].rect.y0);
+                y1 = std::max(y1, buttons[k].rect.y1);
+            }
+            const int lo = std::max(y0, b.rect.y0), hi = std::min(y1, b.rect.y1);
+            if (std::max(0, hi - lo) * 2 >= std::min(y1 - y0, b.rect.dy())) {
+                out.emplace_back(int(i), int(r));
+                break;
+            }
+        }
+    }
+    return out;
 }
 
 inline Rect unionOf(const std::vector<ButtonInfo>& buttons, const std::vector<int>& row) {

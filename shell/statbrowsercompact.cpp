@@ -6,7 +6,7 @@ namespace {
 // "%ON%" is replaced. No raw-string delimiter clash: the script never contains )JS".
 const char* kScript = R"JS((function () {
 if (window.top !== window || window.__fugueCompactTabs) return;
-var ON = %ON%, STAT = %STAT%, toggle = null, container = null, bar = null, label = null, overlay = null, observer = null, scheduled = false;
+var ON = %ON%, STAT = %STAT%, PCOL = %PCOL%, panelMode = false, panelTimer = null, showBtn = null, toggle = null, container = null, bar = null, label = null, overlay = null, observer = null, scheduled = false;
 var SHORT = 32, MINTABS = 3;
 function norm(s) { return String(s == null ? '' : s).replace(/\s+/g, ' ').trim(); }
 function shown(el) {
@@ -41,6 +41,21 @@ function isActive(el) {
 }
 function tabsOf(c) {
   var out = [];
+  if (c.classList && c.classList.contains('StatTabBackground')) {  // the tgui panel's strip: Buttons (wrap) or Tabs (scroll)
+    var all = c.querySelectorAll('.Tabs__tab, .Button');
+    for (var j = 0; j < all.length; j++) if (norm(all[j].textContent)) out.push(all[j]);
+    return out;
+  }
+  if (hideEl && hideEl !== c && hideEl.contains(c) && c.children.length) {
+    // The page wrapped its tabs in rows inside #menu: the list takes every tab of the same kind in all of them.
+    var first = null;
+    for (var f = 0; f < c.children.length && !first; f++) if (c.children[f].tagName !== 'SCRIPT' && c.children[f].tagName !== 'STYLE') first = c.children[f];
+    if (first) {
+      var sig = signature(first), every = hideEl.querySelectorAll(first.tagName);
+      for (var m = 0; m < every.length; m++) if (signature(every[m]) === sig && tabLike(every[m])) out.push(every[m]);
+      if (out.length) return out;
+    }
+  }
   for (var i = 0; i < c.children.length; i++) {
     var k = c.children[i];
     if (k.tagName === 'SCRIPT' || k.tagName === 'STYLE' || k.tagName === 'BR') continue;
@@ -75,14 +90,30 @@ function foreign() {
   return !!(document.getElementById('react-root') || document.getElementById('chat') ||
     document.querySelector('.tgui, [class*="tgui-"], [class*="Chat"], #tgui-root, [data-tgui]'));
 }
+// Positive markers of the statbrowser: its #statcontent, or its #menu holding three or more .button tabs.
+function panelEl() { return document.querySelector('.StatTabBackground'); }  // the tgui chat panel's stat tab strip (NSV, Bee)
 function recognised() {
-  return !foreign() && !!document.getElementById('menu') && !!document.getElementById('statcontent');
+  if (panelEl()) return true;  // the one tgui page this script works with: its Stat strip is a CSS-only change (see installPanel)
+  if (foreign()) return false;
+  if (document.getElementById('statcontent')) return true;
+  var m = document.getElementById('menu');
+  return !!m && m.querySelectorAll('.button').length >= MINTABS;
 }
+// The tab container is looked for inside #menu only (the page's own strip may wrap its tabs in rows or a wrapper); #menu itself is
+// what gets hidden. A page with a #statcontent and no #menu looks in the page's top-level blocks.
+var hideEl = null;
 function detect() {
   if (!recognised()) return null;
-  var m = document.getElementById('menu');
-  if (tabsOf(m).filter(function (k) { return k.matches('.button') || k.querySelector('.button, a'); }).length < MINTABS) return null;
-  return score(m) > 0 ? m : null;
+  var root = document.getElementById('menu'), cands;
+  if (root) cands = [root].concat(Array.prototype.slice.call(root.querySelectorAll('div,ul,ol,nav,span,section')));
+  else cands = Array.prototype.slice.call(document.querySelectorAll('div,ul,ol,nav,section,header'));
+  var best = null, bestScore = 0;
+  for (var i = 0; i < cands.length && i < 400; i++) {
+    var s = score(cands[i]);
+    if (s > bestScore) { best = cands[i]; bestScore = s; }  // the outermost on a tie
+  }
+  hideEl = best && root && root.contains(best) ? root : best;
+  return best;
 }
 function buildBar() {
   var b = document.createElement('div');
@@ -100,9 +131,11 @@ function buildBar() {
   t.id = 'fugue-compact-status-toggle';
   t.setAttribute('aria-label', 'Hide status');
   t.title = 'Hide status';
-  t.textContent = '\u25B4';
+  var up = document.createElement('span');  // a drawn up triangle
+  up.style.cssText = 'display:inline-block;vertical-align:middle;border-left:7px solid transparent;border-right:7px solid transparent;border-bottom:9px solid currentColor;';
+  t.appendChild(up);
   t.style.cssText = 'display:' + (STAT ? 'block' : 'none') + ';flex:0 0 44px;min-height:44px;box-sizing:border-box;margin:0;padding:0;font:inherit;font-size:16px;color:inherit;background:rgba(128,128,128,.28);border:1px solid rgba(128,128,128,.6);border-radius:6px;';
-  t.addEventListener('click', function (e) { e.preventDefault(); tell('toggle-status'); });
+  t.addEventListener('click', function (e) { e.preventDefault(); if (panelMode) setPanelCollapsed(true, true); else tell('toggle-status'); });
   b.appendChild(t);
   toggle = t;
   return b;
@@ -116,7 +149,10 @@ function refreshLabel() {
   if (!container || !label) return;
   var cur = current(), tabs = tabsOf(container);
   var text = cur ? norm(cur.textContent) : (tabs.length ? norm(tabs[0].textContent) : '');
-  label.textContent = text + '  \u25BE';
+  label.textContent = text;
+  var ar = document.createElement('span');  // a drawn down triangle: the glyph may be missing from a phone's fonts
+  ar.style.cssText = 'display:inline-block;margin-left:10px;vertical-align:middle;border-left:6px solid transparent;border-right:6px solid transparent;border-top:8px solid currentColor;';
+  label.appendChild(ar);
 }
 function tell(op) { try { window.cef_to_byond('byond://__fugue_compact?op=' + op); } catch (x) {} }
 function closeList() { var was = !!overlay; if (overlay && overlay.parentNode) overlay.parentNode.removeChild(overlay); overlay = null; if (was) tell('list-closed'); return was; }
@@ -153,26 +189,119 @@ function openList() {
 }
 function uninstall() {
   closeList();
-  if (container) {
-    if (container.dataset.fugueTabsHidden) {
-      container.style.display = container.dataset.fugueOldDisplay || '';
-      delete container.dataset.fugueTabsHidden;
-      delete container.dataset.fugueOldDisplay;
-    }
+  var h = hideEl || container;
+  if (h && h.dataset && h.dataset.fugueTabsHidden) {
+    h.style.display = h.dataset.fugueOldDisplay || '';
+    delete h.dataset.fugueTabsHidden;
+    delete h.dataset.fugueOldDisplay;
+  }
+  if (panelMode) {
+    document.documentElement.classList.remove('fugue-compact-panel', 'fugue-stat-collapsed');
+    unmarkStack();
+    if (showBtn && showBtn.parentNode) showBtn.parentNode.removeChild(showBtn);
+    showBtn = null;
+    if (panelTimer) { clearInterval(panelTimer); panelTimer = null; }
+    window.removeEventListener('resize', syncBar);
+    if (panelStyle && panelStyle.parentNode) panelStyle.parentNode.removeChild(panelStyle);
+    panelStyle = null;
+    panelMode = false;
   }
   if (bar && bar.parentNode) bar.parentNode.removeChild(bar);
-  bar = null; label = null; toggle = null; container = null;
+  bar = null; label = null; toggle = null; container = null; hideEl = null;
   if (observer) { observer.disconnect(); observer = null; }
 }
+)JS"
+R"JS(// ---- The tgui chat panel (NSV, Bee): its Stat tabs and its chat are one React page, so nothing in it is moved, removed or
+// inserted. The strip stays where it is, made invisible at a fixed 46 px by a stylesheet rule; our bar is a body-level overlay
+// drawn over its rectangle; a pick clicks the page's own button. The stat part can be hidden the same way (CSS only, on
+// marks set on three elements), and the page tells the host so it is remembered per server.
+var panelStyle = null;
+function ensureStyle() {
+  if (panelStyle && panelStyle.parentNode) return;
+  panelStyle = document.createElement('style');
+  panelStyle.id = 'fugue-compact-style';
+  panelStyle.textContent =
+    '.fugue-compact-panel .StatTabBackground{visibility:hidden!important;height:46px!important;min-height:46px!important;max-height:46px!important;overflow:hidden!important}' +
+    '.fugue-stat-collapsed [data-fugue-stat="stack"],.fugue-stat-collapsed [data-fugue-stat="drag"]{display:none!important}' +
+    '.fugue-stat-collapsed [data-fugue-stat="chat"]{height:100%!important}';
+  (document.head || document.documentElement).appendChild(panelStyle);
+}
+function markStack(c) {
+  var stack = c.closest('.Stack') || c.closest('.Flex');
+  var drag = stack && stack.nextElementSibling, chat = drag && drag.nextElementSibling;
+  if (!stack || !drag || !chat) return false;  // not the shape this expects: the strip is still folded, the stat part just cannot be hidden
+  stack.setAttribute('data-fugue-stat', 'stack');
+  drag.setAttribute('data-fugue-stat', 'drag');
+  chat.setAttribute('data-fugue-stat', 'chat');
+  return true;
+}
+function unmarkStack() {
+  var m = document.querySelectorAll('[data-fugue-stat]');
+  for (var i = 0; i < m.length; i++) m[i].removeAttribute('data-fugue-stat');
+}
+function syncBar() {
+  if (!panelMode || !bar || !container) return;
+  var r = container.getBoundingClientRect();
+  if (PCOL || r.width <= 0) { bar.style.display = 'none'; return; }
+  bar.style.display = 'flex';
+  bar.style.left = r.left + 'px';
+  bar.style.top = r.top + 'px';
+  bar.style.width = r.width + 'px';
+  bar.style.height = '46px';
+}
+function setPanelCollapsed(on, tellHost) {
+  PCOL = !!on;
+  document.documentElement.classList.toggle('fugue-stat-collapsed', PCOL);
+  if (showBtn) showBtn.style.display = PCOL ? 'block' : 'none';
+  if (tellHost) tell(PCOL ? 'panel-collapsed' : 'panel-shown');
+  syncBar();
+}
+function installPanel() {
+  var c = panelEl();
+  if (!c || tabsOf(c).length < MINTABS) return false;
+  container = c;
+  panelMode = true;
+  hideEl = null;
+  ensureStyle();
+  var stackOk = markStack(c);
+  document.documentElement.classList.add('fugue-compact-panel');
+  bar = buildBar();
+  bar.style.position = 'fixed';
+  bar.style.zIndex = '2147482000';
+  bar.style.left = '0';
+  bar.style.top = '0';
+  document.body.appendChild(bar);
+  toggle.style.display = stackOk ? 'block' : 'none';
+  showBtn = document.createElement('button');
+  showBtn.type = 'button';
+  showBtn.id = 'fugue-compact-stat-show';
+  showBtn.textContent = 'Status';
+  var dn = document.createElement('span');
+  dn.style.cssText = 'display:inline-block;margin-right:8px;vertical-align:middle;border-left:6px solid transparent;border-right:6px solid transparent;border-top:8px solid currentColor;';
+  showBtn.insertBefore(dn, showBtn.firstChild);
+  showBtn.style.cssText = 'display:none;position:fixed;left:4px;top:4px;z-index:2147482000;min-height:44px;padding:0 14px;box-sizing:border-box;font:inherit;font-size:16px;color:#eee;background:rgba(60,60,60,.92);border:1px solid rgba(128,128,128,.7);border-radius:6px;';
+  showBtn.addEventListener('click', function (e) { e.preventDefault(); setPanelCollapsed(false, true); });
+  document.body.appendChild(showBtn);
+  refreshLabel();
+  observer = new MutationObserver(function () { schedule(); syncBar(); });
+  observer.observe(c, { childList: true, subtree: true, attributes: true, characterData: true });
+  window.addEventListener('resize', syncBar);
+  panelTimer = setInterval(syncBar, 400);
+  setPanelCollapsed(PCOL && stackOk, false);
+  syncBar();
+  return true;
+}
 function install() {
+  if (panelEl()) return installPanel();
   var c = detect();
   if (!c) return false;
   container = c;
-  c.dataset.fugueOldDisplay = c.style.display || '';
-  c.dataset.fugueTabsHidden = '1';
+  var h = hideEl || c;
+  h.dataset.fugueOldDisplay = h.style.display || '';
+  h.dataset.fugueTabsHidden = '1';
   bar = buildBar();
-  c.parentNode.insertBefore(bar, c);
-  c.style.setProperty('display', 'none', 'important');
+  h.parentNode.insertBefore(bar, h);
+  h.style.setProperty('display', 'none', 'important');
   refreshLabel();
   observer = new MutationObserver(function () { schedule(); });
   observer.observe(c, { childList: true, subtree: true, attributes: true, characterData: true });
@@ -189,7 +318,7 @@ function apply() {
 function schedule() { if (scheduled) return; scheduled = true; setTimeout(apply, 60); }
 window.__fugueCompactTabs = function (on) { ON = !!on; schedule(); };
 window.__fugueCompactClose = function () { return closeList(); };
-window.__fugueCompactStatus = function (offered) { STAT = !!offered; if (toggle) toggle.style.display = STAT ? 'block' : 'none'; };
+window.__fugueCompactStatus = function (offered) { STAT = !!offered; if (toggle && !panelMode) toggle.style.display = STAT ? 'block' : 'none'; };
 window.__fugueCompactTabsState = function () { return { on: ON, installed: !!container, label: label ? label.textContent : '', toggle: !!toggle && toggle.style.display !== 'none' }; };
 // Tabs are often created after load: watch the document until a strip shows up, then the strip itself.
 function start() {
@@ -198,17 +327,24 @@ function start() {
   docObserver.observe(document.documentElement, { childList: true, subtree: true });
   setTimeout(apply, 500);
   // Last probe. A page that is still not a recognised statbrowser is not going to become one: stop watching it.
-  setTimeout(function () { apply(); if (!container && !recognised()) docObserver.disconnect(); }, 1500);
+  setTimeout(function () {
+    apply();
+    if (!container && !recognised()) {
+      docObserver.disconnect();
+      try { console.log('[fugue-compact] page left alone: statcontent=' + !!document.getElementById('statcontent') + ' menu=' + !!document.getElementById('menu') + ' foreign=' + foreign()); } catch (x) {}
+    }
+  }, 1500);
 }
 if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start); else start();
 })();)JS";
 }  // namespace
 
-QString statTabsCompactScript(bool initiallyOn, bool statusOffered) {
+QString statTabsCompactScript(bool initiallyOn, bool statusOffered, bool pageStatCollapsed) {
     if (!compact::available()) return {};
     return QString::fromLatin1(kScript)
         .replace(QStringLiteral("%ON%"), initiallyOn ? QStringLiteral("true") : QStringLiteral("false"))
-        .replace(QStringLiteral("%STAT%"), statusOffered ? QStringLiteral("true") : QStringLiteral("false"));
+        .replace(QStringLiteral("%STAT%"), statusOffered ? QStringLiteral("true") : QStringLiteral("false"))
+        .replace(QStringLiteral("%PCOL%"), pageStatCollapsed ? QStringLiteral("true") : QStringLiteral("false"));
 }
 
 }  // namespace fugue::shell

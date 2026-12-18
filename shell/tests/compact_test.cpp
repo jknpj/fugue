@@ -161,6 +161,30 @@ private slots:
         in.rect = Rect{0, 40, 296, 64};  // another row altogether
         QCOMPARE(fugue::skin::foldableRows(b, {in}).size(), size_t(1));
     }
+    // Icon-only buttons (an image, no text: NSV's Discord and Donate) beside a folded row join its menu instead of staying blank.
+    void iconOnlyButtonsJoinTheRowBesideThem() {
+        auto b = topRow();
+        b.resize(3);  // Changelog Rules Wiki at 4..252, y 0..24
+        ButtonInfo discord = button("infobuttons", 600, 2, 620, 22);
+        discord.hasText = false;
+        discord.iconOnly = true;
+        ButtonInfo other = button("elsewhere", 600, 2, 620, 22);  // another window: never joined
+        other.hasText = false;
+        other.iconOnly = true;
+        ButtonInfo below = button("infobuttons", 600, 60, 620, 80);  // another screen row
+        below.hasText = false;
+        below.iconOnly = true;
+        b.push_back(discord);
+        b.push_back(other);
+        b.push_back(below);
+        const auto rows = fugue::skin::foldableRows(b, {});
+        QCOMPARE(rows.size(), size_t(1));  // the icon-only buttons are not part of the text row
+        const auto joins = fugue::skin::iconJoins(b, rows);
+        QCOMPARE(joins.size(), size_t(1));
+        QCOMPARE(joins[0].first, 3);
+        QCOMPARE(joins[0].second, 0);
+        QVERIFY(fugue::skin::iconJoins(b, {}).empty());  // no row beside it: it stays as drawn
+    }
     void twoRowsInOneWindow() {
         auto b = topRow();
         for (int i = 0; i < 3; ++i) b.push_back(button("infobuttons", 4 + i * 84, 40, 4 + i * 84 + 80, 64));
@@ -394,6 +418,120 @@ tab_change('Status');
         QVERIFY(!eval(pane, "!!document.getElementById('fugue-compact-tabs')").toBool());
         delete pane;
     }
+    // A statbrowser whose tabs are wrapped in rows inside #menu, and no #statcontent: #menu alone with >= 3 .button tabs marks it.
+    void aWrappedStripInMenuIsDetected() {
+        QWidget host;
+        host.resize(380, 320);
+        host.show();
+        auto* pane = loadPage(&host, R"(<html><body style="margin:0"><div id="menu"><div class="row"><a class="button" id="Status">Status</a><a class="button" id="Faction">Faction</a><a class="button" id="Admin">Admin</a></div>
+<div class="row"><a class="button" id="OOC">OOC</a><a class="button" id="Preferences">Preferences</a></div></div><div>rows</div>
+<script>window.picked=[]; document.querySelectorAll('#menu a').forEach(function(a){ a.addEventListener('click',function(){ window.picked.push(a.id); }); });</script></body></html>)");
+        eval(pane, statTabsCompactScript(true));
+        QTRY_VERIFY_WITH_TIMEOUT(eval(pane, "!!document.getElementById('fugue-compact-tabs')").toBool(), 8000);
+        QCOMPARE(eval(pane, "getComputedStyle(document.getElementById('menu')).display").toString(), QString("none"));  // the whole #menu goes
+        eval(pane, "document.querySelector('#fugue-compact-tabs button').click()");
+        QCOMPARE(eval(pane, "document.querySelectorAll('#fugue-compact-list div div').length").toInt(), 5);
+        eval(pane, "Array.from(document.querySelectorAll('#fugue-compact-list div div')).find(function(r){return r.textContent==='Preferences'}).click()");
+        QTRY_COMPARE_WITH_TIMEOUT(eval(pane, "window.picked[window.picked.length-1]").toString(), QString("Preferences"), 4000);
+        eval(pane, "window.__fugueCompactTabs(false)");
+        QTRY_VERIFY_WITH_TIMEOUT(!eval(pane, "!!document.getElementById('fugue-compact-tabs')").toBool(), 4000);
+        QVERIFY(eval(pane, "getComputedStyle(document.getElementById('menu')).display").toString() != "none");
+        delete pane;
+    }
+    void aManualsPageWithAMenuListIsLeftAlone() {
+        // vg's manuals: <ul id="menu"> of plain links, no .button tabs
+        checkLeftAlone("<html><body><h1>A Crash Course</h1><ul id=\"menu\"><li><a href=\"#c0\">Preamble</a></li><li><a href=\"#c1\">Chapter 1</a></li>"
+                       "<li><a href=\"#c2\">Chapter 2</a></li><li><a href=\"#c3\">Chapter 3</a></li></ul><h3 id=\"c0\">Preamble</h3><p>text</p></body></html>");
+        // a game's own <div id="menu" class="overlay"> with no tabs
+        checkLeftAlone("<html><body><canvas></canvas><div id=\"menu\" class=\"overlay\"></div></body></html>");
+    }
+    // The tgui chat panel of NSV / Bee: Stat tabs (Buttons in a Section) over a draggable divider over the chat, all in #react-root.
+    static QString tguiPanelHtml() {
+        return R"(<html><body style="margin:0;height:100vh"><div id="react-root" style="height:100vh"><div class="Pane" style="height:100%">
+<div class="Stack Stack--vertical Flex" style="height:60%"><div class="Flex__item"><div class="StatTabBackground"><div class="Section"><div class="Section__content" id="tabs"></div></div></div></div><div class="StatBackground">rows</div></div>
+<div class="Box" id="drag" style="height:10px"></div>
+<div class="Stack Stack--vertical Flex" id="chatstack" style="height:40%"><div>chat tabs</div><div>chat lines</div></div></div></div>
+<script>window.picked=[]; var host=document.getElementById('tabs');
+function mk(n){ var b=document.createElement('div'); b.className='Button Button--color--transparent'+(n==='Status'?' Button--selected':''); b.textContent=n;
+  b.addEventListener('click',function(){ window.picked.push(n); Array.from(host.children).forEach(function(c){ c.className='Button Button--color--transparent'+(c===b?' Button--selected':''); }); }); host.appendChild(b); }
+['Status','Faction','Admin','Ghost','IC','Mentor','Object','OOC','Preferences'].forEach(mk);</script></body></html>)";
+    }
+    void theTguiPanelStatStripIsFoldedWithoutTouchingTheReactTree() {
+        QWidget host;
+        host.resize(380, 420);
+        host.show();
+        auto* pane = loadPage(&host, tguiPanelHtml());
+        pane->setGeometry(0, 0, 380, 420);
+        eval(pane, "window.posted=[]; window.cef_to_byond=function(u){window.posted.push(u)}");
+        const QString before = eval(pane, "document.getElementById('react-root').outerHTML").toString();
+        eval(pane, statTabsCompactScript(true, false, false));
+        QTRY_VERIFY_WITH_TIMEOUT(eval(pane, "!!document.getElementById('fugue-compact-tabs')").toBool(), 8000);
+        // the bar is a body child over the strip, not part of the React tree; the tree differs only by the three marks
+        QVERIFY(!eval(pane, "!!document.getElementById('react-root').querySelector('#fugue-compact-tabs')").toBool());
+        QCOMPARE(eval(pane, "document.getElementById('react-root').outerHTML.replace(/ data-fugue-stat=\"[a-z]+\"/g,'')").toString(), before);
+        QCOMPARE(eval(pane, "getComputedStyle(document.querySelector('.StatTabBackground')).visibility").toString(), QString("hidden"));
+        QCOMPARE(eval(pane, "document.querySelector('.StatTabBackground').getBoundingClientRect().height").toInt(), 46);
+        QVERIFY(eval(pane, "document.querySelector('#fugue-compact-tabs button').textContent").toString().startsWith("Status"));
+        // a pick clicks the page's own button
+        eval(pane, "document.querySelector('#fugue-compact-tabs button').click()");
+        QCOMPARE(eval(pane, "document.querySelectorAll('#fugue-compact-list div div').length").toInt(), 9);
+        eval(pane, "Array.from(document.querySelectorAll('#fugue-compact-list div div')).find(function(r){return r.textContent==='OOC'}).click()");
+        QTRY_COMPARE_WITH_TIMEOUT(eval(pane, "window.picked[window.picked.length-1]").toString(), QString("OOC"), 4000);
+        QTRY_VERIFY_WITH_TIMEOUT(eval(pane, "document.querySelector('#fugue-compact-tabs button').textContent").toString().startsWith("OOC"), 4000);
+        // hide the stat part: the chat takes the whole pane; the page tells the host; a restore button is shown
+        QCOMPARE(eval(pane, "getComputedStyle(document.getElementById('fugue-compact-status-toggle')).display").toString(), QString("block"));
+        eval(pane, "document.getElementById('fugue-compact-status-toggle').click()");
+        QCOMPARE(eval(pane, "window.posted[window.posted.length-1]").toString(), QString("byond://__fugue_compact?op=panel-collapsed"));
+        QCOMPARE(eval(pane, "getComputedStyle(document.querySelector('[data-fugue-stat=stack]')).display").toString(), QString("none"));
+        QCOMPARE(eval(pane, "getComputedStyle(document.getElementById('chatstack')).height").toString(), QString("420px"));
+        QCOMPARE(eval(pane, "getComputedStyle(document.getElementById('fugue-compact-stat-show')).display").toString(), QString("block"));
+        QCOMPARE(eval(pane, "getComputedStyle(document.getElementById('fugue-compact-tabs')).display").toString(), QString("none"));
+        eval(pane, "document.getElementById('fugue-compact-stat-show').click()");
+        QCOMPARE(eval(pane, "window.posted[window.posted.length-1]").toString(), QString("byond://__fugue_compact?op=panel-shown"));
+        QCOMPARE(eval(pane, "getComputedStyle(document.querySelector('[data-fugue-stat=stack]')).display").toString(), QString("block"));
+        QCOMPARE(eval(pane, "getComputedStyle(document.getElementById('fugue-compact-stat-show')).display").toString(), QString("none"));
+        // off: the page is as it was (after picking Status again, the tab the page started on)
+        eval(pane, "document.querySelector('#tabs .Button').click()");
+        eval(pane, "window.__fugueCompactTabs(false)");
+        QTRY_VERIFY_WITH_TIMEOUT(!eval(pane, "!!document.getElementById('fugue-compact-tabs')").toBool(), 4000);
+        QCOMPARE(eval(pane, "document.getElementById('react-root').outerHTML").toString(), before);
+        delete pane;
+    }
+    // Documentation screenshots of the synthetic tgui panel page (FUGUE_SHOT_DIR): folded strip, open list, stat part hidden.
+    void panelScreenshots() {
+        const QString dir = qEnvironmentVariable("FUGUE_SHOT_DIR");
+        if (dir.isEmpty()) QSKIP("FUGUE_SHOT_DIR not set");
+        QWidget host;
+        host.resize(412, 340);
+        host.show();
+        auto* pane = loadPage(&host, tguiPanelHtml());
+        pane->setGeometry(0, 0, 412, 340);
+        eval(pane, "document.body.style.cssText+=';background:#222;color:#ddd;font-family:sans-serif'; document.querySelectorAll('.Button').forEach(function(b){b.style.cssText='display:inline-block;padding:4px 10px'}); document.getElementById('chatstack').style.background='#333'");
+        eval(pane, statTabsCompactScript(true, false, false));
+        QTRY_VERIFY_WITH_TIMEOUT(eval(pane, "!!document.getElementById('fugue-compact-tabs')").toBool(), 8000);
+        QTest::qWait(600);
+        QVERIFY(pane->grab().save(QDir(dir).filePath("5-tgui-panel-folded.png")));
+        eval(pane, "document.querySelector('#fugue-compact-tabs button').click()");
+        QTest::qWait(300);
+        QVERIFY(pane->grab().save(QDir(dir).filePath("6-tgui-panel-list.png")));
+        eval(pane, "document.getElementById('fugue-compact-list').click()");
+        eval(pane, "document.getElementById('fugue-compact-status-toggle').click()");
+        QTest::qWait(300);
+        QVERIFY(pane->grab().save(QDir(dir).filePath("7-tgui-panel-stat-hidden.png")));
+        delete pane;
+    }
+    void aRememberedCollapseStartsCollapsed() {
+        QWidget host;
+        host.resize(380, 420);
+        host.show();
+        auto* pane = loadPage(&host, tguiPanelHtml());
+        pane->setGeometry(0, 0, 380, 420);
+        eval(pane, statTabsCompactScript(true, false, true));
+        QTRY_VERIFY_WITH_TIMEOUT(eval(pane, "!!document.getElementById('fugue-compact-stat-show')").toBool(), 8000);
+        QCOMPARE(eval(pane, "getComputedStyle(document.querySelector('[data-fugue-stat=stack]')).display").toString(), QString("none"));
+        QCOMPARE(eval(pane, "getComputedStyle(document.getElementById('fugue-compact-stat-show')).display").toString(), QString("block"));
+        delete pane;
+    }
     void aGenericTablistPageIsLeftAlone() {
         checkLeftAlone("<html><body><nav class=top><ul role=tablist><li role=tab aria-selected=false>One</li>"
                        "<li role=tab aria-selected=true>Two</li><li role=tab aria-selected=false>Three</li>"
@@ -471,6 +609,13 @@ window "linkpane"
         size = 90x28
         text = "Report"
         command = "report"
+    elem "b5"
+        type = BUTTON
+        pos = 372,0
+        size = 24x28
+        text = ""
+        image = 'icons\\\\discord.png'
+        command = "discord"
 window "statpane"
     elem "statpane"
         type = MAIN
@@ -575,7 +720,8 @@ window "chatpane"
         auto* menu = qobject_cast<QPushButton*>(w.compactMenuButton("linkpane.b1"));
         QVERIFY(menu);
         QVERIFY(menu->isVisible());
-        QVERIFY(menu->text().contains(QChar(0x2630)));
+        QVERIFY(!menu->icon().isNull());  // the bars are drawn, not a glyph the phone's font may lack
+        QVERIFY(menu->text().contains("Menu"));
         for (const char* b : {"linkpane.b1", "linkpane.b2", "linkpane.b3", "linkpane.b4"}) {
             auto* widget = w.findChild<QPushButton*>(b);
             Q_UNUSED(widget);
@@ -585,9 +731,10 @@ window "chatpane"
         auto* popup = w.findChild<QWidget*>("compactPopup");
         QVERIFY(popup);
         auto* list = popup->findChild<QListWidget*>();
-        QCOMPARE(list->count(), 5);  // the four buttons and the status entry
+        QCOMPARE(list->count(), 6);  // the four buttons, the icon-only one beside them, and the status entry
         QCOMPARE(list->item(2)->text(), QString("Forum"));
-        QCOMPARE(list->item(4)->text(), QString("Hide status"));
+        QCOMPARE(list->item(4)->text(), QString("Discord"));  // the icon-only button, named after its command
+        QCOMPARE(list->item(5)->text(), QString("Hide status"));
         QTest::mouseClick(list->viewport(), Qt::LeftButton, {}, list->visualItemRect(list->item(2)).center());
         QCOMPARE(commands.count(), 1);
         QCOMPARE(commands.first().first().toString(), QString("forum"));  // the button's own command ran
@@ -598,11 +745,13 @@ window "chatpane"
         QVERIFY(w.statusToggleAvailable());
         QVERIFY(!w.statusShowButton() || !w.statusShowButton()->isVisible());
         // the menu's own entry collapses it (the divider itself is untouched: it only drags, as before)
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);  // the first popup is gone
         menu->click();
         popup = w.findChild<QWidget*>("compactPopup");
         QVERIFY(popup);
         list = popup->findChild<QListWidget*>();
-        QTest::mouseClick(list->viewport(), Qt::LeftButton, {}, list->visualItemRect(list->item(4)).center());
+        list->scrollToItem(list->item(5));
+        QTest::mouseClick(list->viewport(), Qt::LeftButton, {}, list->visualItemRect(list->item(5)).center());
         QVERIFY(w.live()->winget("main.split", "splitter", split));
         QCOMPARE(split, std::string("0"));  // the status pane is the first side
         QVERIFY(compact::statusCollapsed());
@@ -613,7 +762,7 @@ window "chatpane"
         menu->click();
         popup = w.findChild<QWidget*>("compactPopup");
         list = popup->findChild<QListWidget*>();
-        QCOMPARE(list->item(4)->text(), QString("Show status"));
+        QCOMPARE(list->item(5)->text(), QString("Show status"));
         popup->close();
         w.statusShowButton()->click();
         QVERIFY(w.live()->winget("main.split", "splitter", split));
@@ -650,6 +799,35 @@ window "chatpane"
         QVERIFY(!second.compactMenuButton("linkpane.b1"));
         QTRY_VERIFY_WITH_TIMEOUT(second.live()->winget("main.split", "splitter", split) && split == "50", 4000);
         qputenv("FUGUE_COMPACT", "1");
+        compact::init(QString());
+    }
+
+    // A real skin file (FUGUE_REPLAY_SKIN) laid out at phone size with compact forced on: prints what the window made of it.
+    // Env-gated; the skin itself is never part of the repository.
+    void replaySkin() {
+        const QString path = qEnvironmentVariable("FUGUE_REPLAY_SKIN");
+        if (path.isEmpty()) QSKIP("FUGUE_REPLAY_SKIN not set");
+        QFile f(path);
+        QVERIFY(f.open(QIODevice::ReadOnly));
+        QTemporaryDir tmp;
+        compact::init(tmp.filePath("settings.ini"));
+        SkinWindow w;
+        w.resize(834, 375);
+        w.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&w));
+        const QString err = w.loadSkin(std::string(f.readAll().constData(), size_t(f.size())));
+        QVERIFY2(err.isEmpty(), qPrintable(err));
+        w.syncFromLive();
+        QTest::qWait(500);
+        const auto s = w.live()->snapshot();
+        for (const auto& c : s.tree.controls)
+            fprintf(stderr, "REPLAY ctl %s.%s %s vis=%d rect=%d,%d,%d,%d\n", c.window.c_str(), c.name.c_str(), c.type.c_str(), int(c.visible), c.rect.x0, c.rect.y0, c.rect.x1, c.rect.y1);
+        for (const auto& sp : s.tree.splitters)
+            fprintf(stderr, "REPLAY split %s vert=%d box=%d,%d,%d,%d rect=%d,%d,%d,%d\n", sp.path.c_str(), int(sp.vert), sp.box.x0, sp.box.y0, sp.box.x1, sp.box.y1, sp.rect.x0, sp.rect.y0, sp.rect.x1, sp.rect.y1);
+        fprintf(stderr, "REPLAY compact=%d statusToggle=%d menuButton=%d infos=%d\n", int(w.compactActive()), int(w.statusToggleAvailable()),
+                int(w.findChildren<QPushButton*>("compactMenuButton").size()), int(w.findChildren<StatPanelWidget*>().size()));
+        const QString dir = qEnvironmentVariable("FUGUE_SHOT_DIR");
+        if (!dir.isEmpty()) QVERIFY(w.grab().save(QDir(dir).filePath("replay.png")));
         compact::init(QString());
     }
 

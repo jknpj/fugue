@@ -1,4 +1,5 @@
 #include "shell/statpanelwidget.h"
+#include "shell/compacticons.h"
 #include <QApplication>
 #include <QCursor>
 #include <QFontMetrics>
@@ -74,7 +75,9 @@ StatPanelWidget::StatPanelWidget(QWidget* parent) : QWidget(parent) {
     tabButton_->setStyleSheet("text-align:left;padding-left:12px;padding-right:12px;");
     tabButton_->hide();
     connect(tabButton_, &QPushButton::clicked, this, [this] { openTabList(); });
-    statusToggle_ = new QPushButton(QStringLiteral("\u25B4"), this);  // U+25B4: collapse the pane
+    statusToggle_ = new QPushButton(this);  // an up triangle (drawn): collapse the pane
+    statusToggle_->setIcon(compactIcon::make(compactIcon::Glyph::Up, fontMetrics().height(), statusToggle_->palette().buttonText().color()));
+    statusToggle_->setIconSize(QSize(fontMetrics().height(), fontMetrics().height()));
     statusToggle_->setObjectName("statusToggle");
     statusToggle_->setFocusPolicy(Qt::NoFocus);
     statusToggle_->setToolTip(QStringLiteral("Hide status"));
@@ -269,8 +272,10 @@ void StatPanelWidget::setStatusToggleVisible(bool offered) {
 }
 void StatPanelWidget::updateTabButton() {
     const bool has = view_.selected >= 0 && view_.selected < view_.tabs.size();
-    // U+25BE: a small down-pointing triangle, the dropdown cue.
-    tabButton_->setText((has ? view_.tabs[view_.selected] : QStringLiteral("Stats")) + QStringLiteral("  \u25BE"));
+    // The dropdown cue is a drawn down triangle (an icon), not a glyph the phone's font may lack.
+    tabButton_->setIcon(compactIcon::make(compactIcon::Glyph::Down, fontMetrics().height(), tabButton_->palette().buttonText().color()));
+    tabButton_->setIconSize(QSize(fontMetrics().height(), fontMetrics().height()));
+    tabButton_->setText(has ? view_.tabs[view_.selected] : QStringLiteral("Stats"));
     tabButton_->setEnabled(!view_.tabs.isEmpty());
 }
 void StatPanelWidget::openTabList() {

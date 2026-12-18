@@ -14,6 +14,7 @@ struct State {
     QString server;  // scope of the status-pane state (host_port); empty: the unscoped default
     bool collapsed = false;
     double restore = 50;
+    bool pageCollapsed = false;  // the stat part of a tgui panel page (NSV / Bee's tgui chat window), hidden inside the page
 };
 State& state() {
     static State* s = new State;  // never destroyed: read from the GUI thread during shutdown
@@ -39,14 +40,17 @@ void save(State& s) {
     f.setValue(QStringLiteral("compact/mode"), s.setting == Setting::Off ? QStringLiteral("off") : QStringLiteral("auto"));
     f.setValue(serverGroup(s) + QStringLiteral("/statusCollapsed"), s.collapsed);
     f.setValue(serverGroup(s) + QStringLiteral("/statusRestorePct"), s.restore);
+    f.setValue(serverGroup(s) + QStringLiteral("/pageStatCollapsed"), s.pageCollapsed);
 }
 void loadServer(State& s) {
     s.collapsed = false;  // default for a server never seen: the status pane shown, half and half
     s.restore = 50;
+    s.pageCollapsed = false;
     if (s.path.isEmpty()) return;
     QSettings f(s.path, QSettings::IniFormat);
     s.collapsed = f.value(serverGroup(s) + QStringLiteral("/statusCollapsed"), false).toBool();
     s.restore = std::clamp(f.value(serverGroup(s) + QStringLiteral("/statusRestorePct"), 50.0).toDouble(), 0.0, 100.0);
+    s.pageCollapsed = f.value(serverGroup(s) + QStringLiteral("/pageStatCollapsed"), false).toBool();
 }
 }  // namespace
 
@@ -112,6 +116,17 @@ void setStatusCollapsed(bool v) {
     State& s = state();
     std::lock_guard<std::mutex> lock(s.mu);
     s.collapsed = v;
+    save(s);
+}
+bool pageStatCollapsed() {
+    State& s = state();
+    std::lock_guard<std::mutex> lock(s.mu);
+    return s.pageCollapsed;
+}
+void setPageStatCollapsed(bool v) {
+    State& s = state();
+    std::lock_guard<std::mutex> lock(s.mu);
+    s.pageCollapsed = v;
     save(s);
 }
 double statusRestorePct() {

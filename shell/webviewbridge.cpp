@@ -112,7 +112,7 @@ QString fugueBridgeScript(const QString& bridgeUrl, const QString& host, quint64
   document.addEventListener('DOMContentLoaded', function () { if (window.jQuery) window.jQuery(ready); else ready(); });
 })();)JS")
                .arg(host, bridgeUrl, QString::number(document), bridgeUrl.section("/__bridge", 0, 0) + '/') +
-           statTabsCompactScript(compact::pagesActive(), compact::pagesStatusOffered());  // empty unless compact mode is on offer (shell/compactmode.h)
+           statTabsCompactScript(compact::pagesActive(), compact::pagesStatusOffered(), compact::pageStatCollapsed());  // empty unless compact mode is on offer (shell/compactmode.h)
 }
 
 QString fugueBridgeSnippet(const QString& bridgeUrl, const QString& host, quint64 document) {

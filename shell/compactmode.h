@@ -46,6 +46,9 @@ bool active(QSizeF usableDp);  // decide() with this build's availability, FUGUE
 
 // The status pane collapsed so the chat takes the whole side, and the split to restore it to (percent of the status
 // side, 0..100). Remembered across sessions.
+// The stat part of a tgui panel page (NSV's chat window with its Stat tabs) hidden inside the page, per server like the above.
+bool pageStatCollapsed();
+void setPageStatCollapsed(bool collapsed);
 bool statusCollapsed();
 void setStatusCollapsed(bool collapsed);
 double statusRestorePct();

@@ -2,6 +2,7 @@
 #include "skin/compactlayout.h"
 #include "shell/compactmode.h"
 #include "shell/compactpopup.h"
+#include "shell/compacticons.h"
 #include "shell/macrodialog.h"
 #include "shell/mapmenu.h"
 #include "shell/mapwidget.h"
@@ -247,6 +248,8 @@ SkinWindow::SkinWindow(QWidget* parent) : QWidget(parent), live_(std::make_share
     connect(host_, &BrowseHost::byondLink, this, &SkinWindow::byondLink);
     connect(host_, &BrowseHost::compactCommand, this, [this](const QString& op) {
         if (op == QLatin1String("toggle-status")) toggleStatusPane();
+        else if (op == QLatin1String("panel-collapsed")) compact::setPageStatCollapsed(true);  // the tgui panel page's own stat part
+        else if (op == QLatin1String("panel-shown")) compact::setPageStatCollapsed(false);
         else if (op == QLatin1String("list-open")) compact::setPageListOpen(true);
         else if (op == QLatin1String("list-closed")) compact::setPageListOpen(false);
     });
@@ -1489,18 +1492,35 @@ void SkinWindow::foldButtons(const skin::SkinSnapshot& s) {
             b.plain = bt.empty() || bt == "pushbutton";
             b.hasText = !get("text").empty();
             b.hasCommand = !get("command").empty();
+            b.iconOnly = b.plain && !b.hasText && b.hasCommand && !get("image").empty();
             buttons.push_back(b);
             keys.push_back(c.window + "." + c.name);
             texts.push_back(get("text"));
             commands.push_back(get("command"));  // the folded button is not placed, so the menu keeps what it needs
         }
-        for (const auto& row : skin::foldableRows(buttons, inputs)) {
+        const auto rows = skin::foldableRows(buttons, inputs);
+        const auto joins = skin::iconJoins(buttons, rows);
+        int rowNo = -1;
+        for (const auto& row : rows) {
+            ++rowNo;
             FoldedRow fr;
             for (int i : row) {
                 fr.members.push_back(keys[i]);
                 fr.labels << QString::fromStdString(texts[i]).remove('&');
                 fr.commands << QString::fromStdString(commands[i]);
                 folded.insert(keys[i]);
+            }
+            // Icon-only buttons of the same row (Discord, Donate): their image is not drawn here, so they join the menu, named
+            // after their command.
+            for (const auto& [bi, ri] : joins) {
+                if (ri != rowNo) continue;
+                QString label = QString::fromStdString(commands[bi]).trimmed();
+                label.replace(QLatin1Char('-'), QLatin1Char(' ')).replace(QLatin1Char('_'), QLatin1Char(' '));
+                if (!label.isEmpty()) label[0] = label[0].toUpper();
+                fr.members.push_back(keys[bi]);
+                fr.labels << label;
+                fr.commands << QString::fromStdString(commands[bi]);
+                folded.insert(keys[bi]);
             }
             const std::string first = fr.members.front();
             const auto old = folds_.find(first);
@@ -1509,7 +1529,9 @@ void SkinWindow::foldButtons(const skin::SkinSnapshot& s) {
                 auto* mb = new QPushButton(this);
                 mb->setObjectName("compactMenuButton");
                 mb->setFocusPolicy(Qt::NoFocus);
-                mb->setText(QStringLiteral("\u2630  Menu"));  // U+2630, the menu (hamburger) cue
+                mb->setText(QStringLiteral("Menu"));
+                mb->setIcon(compactIcon::make(compactIcon::Glyph::Bars, mb->fontMetrics().height(), mb->palette().buttonText().color()));  // drawn: U+2630 is tofu on Android
+                mb->setIconSize(QSize(mb->fontMetrics().height(), mb->fontMetrics().height()));
                 connect(mb, &QPushButton::clicked, this, [this, first] {
                     const auto it = folds_.find(first);
                     if (it == folds_.end()) return;
@@ -1552,12 +1574,14 @@ void SkinWindow::placeStatusShowButton() {
     }
     // The pane has no size, so the button sits at the outer corner of its side, over the chat.
     const bool vert = statusSplit_.vert;
-    QString arrow;  // U+25B8 / U+25C2 / U+25BE / U+25B4: points the way the pane opens
+    compactIcon::Glyph arrow;  // drawn: points the way the pane opens
     if (vert)
-        arrow = statusFirst_ ? QStringLiteral("\u25B8") : QStringLiteral("\u25C2");
+        arrow = statusFirst_ ? compactIcon::Glyph::Right : compactIcon::Glyph::Left;
     else
-        arrow = statusFirst_ ? QStringLiteral("\u25BE") : QStringLiteral("\u25B4");
-    statusShow_->setText(arrow + QStringLiteral(" Status"));
+        arrow = statusFirst_ ? compactIcon::Glyph::Down : compactIcon::Glyph::Up;
+    statusShow_->setIcon(compactIcon::make(arrow, statusShow_->fontMetrics().height(), statusShow_->palette().buttonText().color()));
+    statusShow_->setIconSize(QSize(statusShow_->fontMetrics().height(), statusShow_->fontMetrics().height()));
+    statusShow_->setText(QStringLiteral("Status"));
     statusShow_->setToolTip(QStringLiteral("Show status"));
     const int w = 112, h = 40;
     const skin::Rect& box = statusSplit_.box;

@@ -14,6 +14,6 @@ namespace fugue::shell {
 
 // The script, with the page's initial state. It defines window.__fugueCompactTabs(on) so the host can switch a loaded
 // page. Empty when the build does not offer compact mode, so a desktop page is byte-identical to before.
-QString statTabsCompactScript(bool initiallyOn, bool statusOffered = false);
+QString statTabsCompactScript(bool initiallyOn, bool statusOffered = false, bool pageStatCollapsed = false);
 
 }  // namespace fugue::shell
