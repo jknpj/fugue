@@ -41,7 +41,7 @@ struct ScriptedServer {
     uint16_t seq0 = 0;
     C2s login1, probeAnswer, rehandshake, login2;
     bool login1Ok = false, probeOk = false, rehandshakeOk = false, login2Ok = false;
-    Bytes rehandshakePlain;
+    Bytes rehandshakePlain, login1Plain, login2Plain;
 
     ScriptedServer() {
         lfd = socket::create(AF_INET, SOCK_STREAM, 0);
@@ -98,6 +98,7 @@ struct ScriptedServer {
             uint32_t k = reply(hs);
             Bytes p;
             login1Ok = readC2s(login1) && decryptBody(login1.body, k, p);
+            login1Plain = p;
             sendS2c(S2C::Probe, Bytes{7, 8, 9}, k);
             probeOk = readC2s(probeAnswer) && decryptBody(probeAnswer.body, k, p) && p == Bytes{7, 8, 9};
             sendS2c(S2C::Reboot, Bytes{}, k);
@@ -110,6 +111,7 @@ struct ScriptedServer {
                 h2.field3 = le32(&rehandshakePlain[8]);
                 uint32_t k2 = reply(h2);
                 login2Ok = readC2s(login2) && decryptBody(login2.body, k2, p);
+                login2Plain = p;
             }
         }
         socket::close(fd);
@@ -161,6 +163,36 @@ private slots:
         QVERIFY2(srv.login2Ok, "the login after the reboot did not decrypt under the new key");
         QCOMPARE(srv.login2.type, uint16_t(C2S::Login));
         QCOMPARE(srv.login2.seq, nextSeq(nextSeq(nextSeq(srv.seq0))));
+    }
+
+    // A byond://host:port?token=x link: stock DreamSeeker puts "?token=x" in front of the credential, whose own leading
+    // 0x00 ends it (decrypted from a stock capture); only the first login carries it, not the one after a Reboot.
+    void connectParamsLeadTheFirstLoginOnly() {
+        QTemporaryDir td;
+        ScriptedServer srv;
+        SessionConfig cfg;
+        cfg.host = "127.0.0.1";
+        cfg.port = srv.port;
+        cfg.stateDir = td.path().toStdString();
+        cfg.humanPacing = false;
+        cfg.connectParams = "token=x&y=1";
+        Session s(cfg);
+        QCOMPARE(QString::fromStdString(s.connectAndLogin()), QString());
+        for (int i = 0; i < 50 && !s.stats().rebootRequested; i++) s.run(std::chrono::milliseconds(100));
+        QVERIFY(s.stats().rebootRequested);
+        QCOMPARE(QString::fromStdString(s.relogin()), QString());
+        s.close();
+        srv.th.join();
+        QVERIFY(srv.login1Ok);
+        QVERIFY(srv.login2Ok);
+        const std::string topic = "?token=x&y=1";
+        QVERIFY(srv.login1Plain.size() > topic.size());
+        QCOMPARE(QString::fromLatin1(reinterpret_cast<const char*>(srv.login1Plain.data()), int(topic.size())),
+                 QString::fromStdString(topic));
+        QCOMPARE(srv.login1Plain[topic.size()], uint8_t(0));  // the credential's leading 0x00 ends the topic
+        QCOMPARE(srv.login2Plain.size() + topic.size(), srv.login1Plain.size());
+        QCOMPARE(srv.login2Plain[0], uint8_t(0));  // no topic after the reboot: the body starts at that 0x00
+        QVERIFY(std::equal(srv.login2Plain.begin(), srv.login2Plain.begin() + 16, srv.login1Plain.begin() + long(topic.size())));
     }
 
     void reconnectRules() {

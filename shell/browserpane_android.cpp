@@ -8,6 +8,7 @@
 // thread and are posted to the Qt GUI thread before touching any Qt object.
 #include "shell/browserpane.h"
 #if FUGUE_HTML_WEBVIEW
+#include "pager/connectlink.h"
 #include <QApplication>
 #include <QColor>
 #include <QCoreApplication>
@@ -51,7 +52,9 @@ int gNextControllerId = 1;
 QHash<int, BrowserPane*> gPanes;
 
 void logBrowser(const QString& line) {
-    std::fprintf(stderr, "[browser-android] %s\n", line.toUtf8().constData());
+    // Every line through here: a world link's params and secret-named query values never reach fugue.log.
+    std::fprintf(stderr, "[browser-android] %s\n",
+                 QString::fromStdString(fugue::pager::redactSecretParams(line.toStdString())).toUtf8().constData());
 }
 
 QString jstringToQString(JNIEnv* env, jstring s) {
@@ -538,7 +541,10 @@ void BrowserPane::closeFind() {}
 void BrowserPane::findNext(bool) {}
 
 void BrowserPane::nativeByondLink(const QString& url) {
-    logBrowser(QStringLiteral("pane=%1 byond intercept %2").arg(paneId_).arg(url.left(kLogUrlMax)));
+    // Redacted before the cut: a token must never be half shown.
+    logBrowser(QStringLiteral("pane=%1 byond intercept %2")
+                   .arg(paneId_)
+                   .arg(QString::fromStdString(fugue::pager::redactSecretParams(url.toStdString())).left(kLogUrlMax)));
     emit page_->byondLink(QUrl(url, QUrl::TolerantMode));
 }
 

@@ -75,6 +75,8 @@
 #include "pager/launch.h"
 #include "pager/target.h"
 #include "pager/worldlink.h"
+#include "pager/connectlink.h"
+#include <QElapsedTimer>
 #include <optional>
 #include <set>
 #include <string>
@@ -645,6 +647,16 @@ int clientMain(int argc, char** argv) {  // called by app/launcher.cpp's main() 
 #endif
         if (!err.isEmpty()) QTimer::singleShot(0, &app, [&] { app.exit(3); });
     });
+    // The join a link started (a page's, or a pushed link()) could not connect: the same error UI as a failed first login.
+    QObject::connect(&worker, &SessionWorker::worldJoinFailed, &win, [&](const QString& hostPort, const QString& why) {
+        std::fprintf(stderr, "[app] world join to %s failed: %s\n", hostPort.toUtf8().constData(), why.toUtf8().constData());
+#ifdef Q_OS_ANDROID
+        win.appendChat(QStringList{"<font color=\"red\">Connection failed: " + why.toHtmlEscaped() + "</font>"});
+        QMessageBox::warning(&win, QStringLiteral("Connection failed"),
+                             QStringLiteral("Could not connect to %1:\n\n%2").arg(hostPort, why));
+        QTimer::singleShot(0, &app, [&] { app.exit(3); });
+#endif  // desktop keeps its output-line message and its window, as before
+    });
 #ifdef Q_OS_ANDROID
     quint64 androidChatSignalCount = 0;
     quint64 androidMapFrameSignalCount = 0;
@@ -802,7 +814,20 @@ int clientMain(int argc, char** argv) {  // called by app/launcher.cpp's main() 
     QObject::connect(&worker, &SessionWorker::windowIcon, &win, &fugue::shell::SkinWindow::setSkinIcon);
 #endif
     win.setSpaceCompleter([&](const QString& line, QString& out) { return worker.spaceCompletion(line, out); });
+    // A page that links to another world and then sends `.quit` (NSV13's redirect popup) is closing its old session, not
+    // asking the app to end: on Android the link joins in this window, so that one quit is consumed. Anything else quits.
+    QElapsedTimer redirectClock;
+    redirectClock.start();
+    fugue::pager::RedirectQuitGuard redirectGuard;
+    bool commandFromPage = false;
+    QObject::connect(&win, &fugue::shell::SkinWindow::pageCommand, &win, [&](const QString&) { commandFromPage = true; });
     QObject::connect(&win, &fugue::shell::SkinWindow::commandEntered, &win, [&](const QString& t) {
+        const bool fromPage = std::exchange(commandFromPage, false);
+        if (redirectGuard.consumeQuit(redirectClock.elapsed(), fromPage, t.toStdString())) {
+            std::fprintf(stderr, "[app] INPUT \"%s\" from a page right after a world link: consumed by the redirect\n",
+                         t.toUtf8().constData());
+            return;
+        }
         std::fprintf(stderr, "[app] INPUT \"%s\"\n", t.toUtf8().constData());
         if (!t.trimmed().isEmpty()) routeAndRun(t.toStdString(), "", false, false, true);
     });
@@ -811,7 +836,11 @@ int clientMain(int argc, char** argv) {  // called by app/launcher.cpp's main() 
         routeAndRun(t.toStdString(), "", false, true);
     });
     QObject::connect(&win, &fugue::shell::SkinWindow::byondLink, &win, [&](const QUrl& u) {
-        std::fprintf(stderr, "[app] TOPIC %s\n", u.toString().left(200).toUtf8().constData());
+        std::fprintf(stderr, "[app] TOPIC %s\n",
+                     QString::fromStdString(fugue::pager::redactSecretParams(u.toString().toStdString()))
+                         .left(200)
+                         .toUtf8()
+                         .constData());
         worker.postTopic(QString::fromUtf8(u.toEncoded()));  // raw encoding: toString() would decode %20 and friends
     });
     // A link() the world pushes joins the target in this window (SessionWorker). A clicked one opens a second client, as
@@ -820,16 +849,38 @@ int clientMain(int argc, char** argv) {  // called by app/launcher.cpp's main() 
     const std::string argv0 = argv[0];
     gLinkSpawned = qEnvironmentVariableIsSet("FUGUE_LINK_CLIENT");
     auto followWorld = [&](const QString& url) {
+        const std::string shown = fugue::pager::redactSecretParams(url.toStdString()).substr(0, 200);
+        // Android cannot open a second client (one process, one activity): the link joins in this window, as a link() the
+        // world pushes does (SessionWorker), carrying its query as the new Login's connect topic. The page's `.quit` that
+        // follows is consumed (RedirectQuitGuard, above). The desktop keeps its second client; FUGUE_WORLD_LINK_INPLACE
+        // (a dev build only) gives it Android's behaviour for tests.
 #ifdef Q_OS_ANDROID
-        std::fprintf(stderr, "[app] world link %s: opening a second client is not supported on Android yet\n",
-                     url.left(200).toUtf8().constData());
-        win.appendChat(QStringList{
-            "<font color=\"red\">Link not followed: opening a second client is not supported on Android yet.</font>"});
-        return;
+        const bool joinHere = true;
+#elif defined(FUGUE_RELEASE)
+        const bool joinHere = false;
 #else
+        const bool joinHere = qEnvironmentVariableIsSet("FUGUE_WORLD_LINK_INPLACE");
+#endif
+        if (joinHere) {
+            std::string why;
+            auto link = fugue::pager::parseConnectLink(url.toStdString(), &why);
+            if (!link) {
+                std::fprintf(stderr, "[app] world link %s: %s\n", shown.c_str(), why.c_str());
+                win.appendChat(QStringList{"<font color=\"red\">" +
+                                           ("Link not followed: " + QString::fromStdString(why)).toHtmlEscaped() +
+                                           "</font>"});
+                return;
+            }
+            std::fprintf(stderr, "[app] world redirect -> %s (params %s)\n", link->hostPort.c_str(),
+                         link->params.empty() ? "none" : "redacted");
+            redirectGuard.worldLinkFollowed(redirectClock.elapsed());
+            worker.requestWorldJoin(link->hostPort, link->params);
+            return;
+        }
+#ifndef Q_OS_ANDROID
         std::string why;
         auto args = fugue::pager::worldLinkArgs(preQtArgs, hostTaken, asDreamSeeker, url.toStdString(), &why);
-        std::fprintf(stderr, "[app] world link %s: %s\n", url.left(200).toUtf8().constData(),
+        std::fprintf(stderr, "[app] world link %s: %s\n", shown.c_str(),
                      !args ? why.c_str() : "opening it in a second client");
         if (!args) {
             win.appendChat(QStringList{"<font color=\"red\">" +

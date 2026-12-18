@@ -163,6 +163,7 @@ signals:
     void clientResized(const QSize& client);  // the skin's client area changed size (the app fires the skin's on-size)
     void byondLink(const QUrl& url);
     void worldLink(const QString& url);  // a page link to another world
+    void pageCommand(const QString& command);  // a page's winset command=..., just before commandEntered carries it on
     void worldCommand(
         const QString& command);       // a command the world registered, such as a popup's on-close (routeWorldCommand)
     void statTabRequested(int index);  // INFO: a tab was clicked; the session sends StatTab

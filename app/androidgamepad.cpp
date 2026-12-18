@@ -37,8 +37,13 @@ constexpr const char* kJavaClass = "io/github/toomykins/fugue/FugueGamepadInput"
 class AndroidGamepad;
 
 // g_gamepad is created/destroyed on the Qt GUI thread and read by JNI callbacks on the Android UI thread. Every
-// access goes through g_gamepadMutex; queued work holds a QPointer so it never dereferences a destroyed tracker.
-std::mutex g_gamepadMutex;
+// access goes through gamepadMutex(); queued work holds a QPointer so it never dereferences a destroyed tracker.
+// The mutex is never destroyed: the Android UI thread keeps delivering gamepad events while the activity closes, after
+// static destruction began, and a lock on a destroyed std::mutex aborts the process.
+std::mutex& gamepadMutex() {
+    static std::mutex* m = new std::mutex;  // intentionally leaked
+    return *m;
+}
 AndroidGamepad* g_gamepad = nullptr;
 
 QString jstringToQString(JNIEnv* env, jstring s) {
@@ -334,7 +339,7 @@ private:
 
 template <typename Fn>
 void postToGamepad(Fn&& fn) {
-    std::lock_guard<std::mutex> lock(g_gamepadMutex);
+    std::lock_guard<std::mutex> lock(gamepadMutex());
     if (!g_gamepad) return;
     const QPointer<AndroidGamepad> guard(g_gamepad);
     QMetaObject::invokeMethod(
@@ -398,7 +403,7 @@ void registerNativeMethodsOnce() {
 }  // namespace
 
 void startAndroidGamepad(shell::FocusFilter* filter, shell::SkinWindow* window) {
-    std::lock_guard<std::mutex> lock(g_gamepadMutex);
+    std::lock_guard<std::mutex> lock(gamepadMutex());
     if (g_gamepad) return;
     registerNativeMethodsOnce();
     g_gamepad = new AndroidGamepad(filter, window);
@@ -408,7 +413,7 @@ void startAndroidGamepad(shell::FocusFilter* filter, shell::SkinWindow* window) 
 void stopAndroidGamepad() {
     AndroidGamepad* old = nullptr;
     {
-        std::lock_guard<std::mutex> lock(g_gamepadMutex);
+        std::lock_guard<std::mutex> lock(gamepadMutex());
         old = g_gamepad;
         g_gamepad = nullptr;
     }

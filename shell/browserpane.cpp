@@ -1,4 +1,5 @@
 #include "shell/browserpane.h"
+#include "pager/connectlink.h"
 #include <QApplication>
 #include <QDesktopServices>
 #include <QFrame>
@@ -103,7 +104,10 @@ bool BrowserPage::acceptNavigationRequest(const QUrl& url, NavigationType type, 
                      type == NavigationTypeRedirect      ? "redirect"
                      : type == NavigationTypeLinkClicked ? "click"
                                                          : "other",
-                     url.toString().left(200).toUtf8().constData());
+                     QString::fromStdString(fugue::pager::redactSecretParams(url.toString().toStdString()))
+                         .left(200)
+                         .toUtf8()
+                         .constData());
         emit byondLink(url);
         return false;
     }

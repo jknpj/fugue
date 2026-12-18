@@ -35,6 +35,7 @@
 #include "model/world.h"
 #include "net/input.h"
 #include "net/reconnect.h"
+#include "pager/connectlink.h"
 #include "pager/target.h"
 #include "proto/enc_c2s_0002_input.h"
 #include "proto/msg.h"
@@ -146,9 +147,24 @@ void SessionWorker::run() {
     bool sameConnection = false, viaLink = false;
     for (bool first = true;; first = false) {
         reconnect_ = false;
+        {
+            std::lock_guard<std::mutex> g(joinMu_);
+            if (!joinTarget_.empty()) reconnect_ = true;  // a join asked for between two sessions: this one ends at once
+        }
         if (!sameConnection) s = std::make_unique<net::Session>(cfg_, log);
         const auto started = std::chrono::steady_clock::now();
         net::SessionEnding e = runSession(*s, first, sameConnection);
+        {
+            std::lock_guard<std::mutex> g(joinMu_);  // a page's world link (the GUI thread) joins like a pushed link()
+            if (!joinTarget_.empty()) {
+                linkTarget_ = std::move(joinTarget_);
+                linkParams_ = std::move(joinParams_);
+                joinTarget_.clear();
+                joinParams_.clear();
+                reconnect_ = true;
+            }
+        }
+
         if (live_)
             for (const auto& name : live_->clearRuntimeBrowsers()) {
                 openPopups_.erase(name);
@@ -158,6 +174,12 @@ void SessionWorker::run() {
         viaLink = !linkTarget_.empty();
         if (stop_) return;
         net::ReconnectStep step = net::reconnectStep(e, first, reconnect_);
+        if (e.afterLink) {  // the join a link started: its params are spent once in, or when no retry follows
+            if (e.loggedIn || step.delayMs < 0) cfg_.connectParams.clear();
+            if (!e.loggedIn && step.delayMs < 0 && !reconnect_)
+                emit worldJoinFailed(QString::fromStdString(cfg_.host + ":" + std::to_string(cfg_.port)),
+                                     QString::fromStdString(e.why.empty() ? std::string("the server did not answer") : e.why));
+        }
         if (viaLink) {  // at most one a second, so worlds linking to each other (or to themselves) cannot spin the client
             reconnect_ = false;
             const auto age =
@@ -168,6 +190,10 @@ void SessionWorker::run() {
             const std::string host = linkTarget_.substr(0, colon);
             const uint16_t port = uint16_t(std::atoi(linkTarget_.c_str() + colon + 1));
             linkTarget_.clear();
+            cfg_.connectParams = std::move(linkParams_);  // the new Session's Login carries them (net/session.h)
+            linkParams_.clear();
+            std::fprintf(stderr, "[session] world redirect -> %s:%u (params %s)\n", host.c_str(), unsigned(port),
+                         cfg_.connectParams.empty() ? "none" : "redacted");
             if (host != cfg_.host || port != cfg_.port) {
                 cfg_.host = host;
                 cfg_.port = port;
@@ -547,26 +573,27 @@ net::SessionEnding SessionWorker::runSession(net::Session& s, bool first, bool a
             if (model::parseLinkFrame(body, lf)) {
                 if (lf.kind == model::LinkFrame::Topic) {
                     bool ok = s.sendInput(C2S::Topic, proto::enc::encodeTopic(lf.url));
-                    std::fprintf(stderr, "[link] topic %s %s\n", lf.url.substr(0, 120).c_str(),
+                    std::fprintf(stderr, "[link] topic %s %s\n", pager::redactSecretParams(lf.url).substr(0, 120).c_str(),
                                  ok ? "sent" : "NOT SENT");
                 } else if (lf.kind == model::LinkFrame::External) {
-                    std::fprintf(stderr, "[link] open %s\n", lf.url.substr(0, 200).c_str());
+                    std::fprintf(stderr, "[link] open %s\n", pager::redactSecretParams(lf.url).substr(0, 200).c_str());
                     emit externalLink(QString::fromStdString(lf.url));
                 } else if (lf.kind == model::LinkFrame::World) {
                     // Stock DreamSeeker joins the linked world in the same window, whichever world it is (pager/target.h
                     // refuses a hub name or a missing port). An identical skin keeps every control's state across it.
                     std::string why;
-                    std::optional<std::string> t = pager::parseTarget(lf.url, &why);
-                    std::fprintf(stderr, "[link] world %s: %s\n", lf.url.substr(0, 200).c_str(),
-                                 t ? ("joining " + *t + " in this window").c_str() : why.c_str());
+                    std::optional<pager::ConnectLink> t = pager::parseConnectLink(lf.url, &why);
+                    std::fprintf(stderr, "[link] world %s: %s\n", pager::redactSecretParams(lf.url).substr(0, 200).c_str(),
+                                 t ? ("joining " + t->hostPort + " in this window").c_str() : why.c_str());
                     if (!t) {
                         emit localOutput(QString::fromStdString("Link not followed: " + why));
                     } else {
-                        linkTarget_ = *t;
+                        linkTarget_ = t->hostPort;
+                        linkParams_ = t->params;
                         reconnect_ = true;
                     }
                 } else {
-                    std::fprintf(stderr, "[link] scheme not opened: %s\n", lf.url.substr(0, 200).c_str());
+                    std::fprintf(stderr, "[link] scheme not opened: %s\n", pager::redactSecretParams(lf.url).substr(0, 200).c_str());
                 }
             }
         } else if (type == S2C::BrowseRsc) {

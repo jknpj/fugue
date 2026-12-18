@@ -76,6 +76,18 @@ inline QString redactLine(QString line, const QList<QRegularExpression>& known =
          QStringLiteral("\\1<account>")},
         // LocalOrigin base http://127.0.0.1:<port>/<secret>/ and any 32-hex path segment, however it is terminated
         {QRegularExpression(QStringLiteral("(/)[0-9a-fA-F]{32}(?=[/?#\"')\\]\\s]|$)")), QStringLiteral("\\1<secret>")},
+        // A byond://host:port?params world link: the query is a token the world issued, hidden whole (a line cut in the
+        // middle of the token is covered too). Same rule as pager/connectlink.h redactSecretParams, for logs written
+        // before a site redacted at the source.
+        {QRegularExpression(QStringLiteral("(byond://[^/?\\s\"']*[.:][^/?\\s\"']*/?\\?)[^\\s\"'#]*?(?=[:.,;)\\]]*(?:[\\s\"'#]|$))"),
+                            QRegularExpression::CaseInsensitiveOption),
+         QStringLiteral("\\1<params>")},
+        // A parameter named like a secret after ? or & in any URL
+        {QRegularExpression(QStringLiteral("([?&])(token|access_token|refresh_token|id_token|auth|auth_token|authorization|session|"
+                                           "session_id|sessionid|sid|password|passwd|pass|pwd|secret|client_secret|api_key|apikey|"
+                                           "ticket|jwt|sig|signature|cert|otp)=[^&\\s\"'#]*"),
+                            QRegularExpression::CaseInsensitiveOption),
+         QStringLiteral("\\1\\2=<redacted>")},
     };
     // /proc/self/maps lines (memory layout): never part of a shared log
     static const QRegularExpression mapsLine(QStringLiteral("^[0-9a-f]{8,16}-[0-9a-f]{8,16} [r-][w-][x-][ps-] "));

@@ -44,7 +44,7 @@ rough edges, and do not rely on it for anything important. It is a sideloaded AP
   HTML/tgui/NanoUI windows (shown as in-client sheets with a close button, Back and Escape), fullscreen immersive display,
   and BYOND sign-in with the same hub flow as the desktop client.
 * **Known limits:** no audio yet; Escape only works with a hardware keyboard (use the sheet's close button or Back
-  otherwise); links that need a second client are not supported; find-in-page is a stub. Logs, with account names and
+  otherwise); a byond:// link to another world (a server's redirect page) reconnects in the same window, with the link's `?token=...` passed to the new world, and the page's `.quit` that follows is consumed; find-in-page is a stub. Logs, with account names and
   session secrets redacted, are under Logs, then Copy, on the start screen: please attach them to bug reports.
 * **Build it yourself:** see [Android in docs/BUILDING.md](docs/BUILDING.md#android-arm64-experimental). Release signing
   uses a private keystore that is not part of this repository.
