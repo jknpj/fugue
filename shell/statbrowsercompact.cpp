@@ -123,10 +123,10 @@ function detect() {
 function buildBar() {
   var b = document.createElement('div');
   b.id = 'fugue-compact-tabs';
-  b.style.cssText = 'position:sticky;top:0;z-index:2147483000;display:flex;box-sizing:border-box;padding:2px;gap:4px;';
+  b.style.cssText = 'position:static;z-index:2147483000;display:flex;box-sizing:border-box;padding:2px;gap:4px;background:#2f2f2f;';
   var btn = document.createElement('button');
   btn.type = 'button';
-  btn.style.cssText = 'display:block;flex:1 1 auto;min-width:0;min-height:44px;box-sizing:border-box;margin:0;padding:6px 12px;text-align:left;font:inherit;font-size:16px;color:inherit;background:rgba(128,128,128,.28);border:1px solid rgba(128,128,128,.6);border-radius:6px;';
+  btn.style.cssText = 'display:block;flex:1 1 auto;min-width:0;min-height:44px;box-sizing:border-box;margin:0;padding:6px 12px;text-align:left;font:inherit;font-size:16px;color:#eee;background:#3d3d3d;border:1px solid #777;border-radius:6px;';
   btn.addEventListener('click', function (e) { e.preventDefault(); openList(); });
   b.appendChild(btn);
   label = btn;
@@ -139,7 +139,7 @@ function buildBar() {
   var up = document.createElement('span');  // a drawn up triangle
   up.style.cssText = 'display:inline-block;vertical-align:middle;border-left:7px solid transparent;border-right:7px solid transparent;border-bottom:9px solid currentColor;';
   t.appendChild(up);
-  t.style.cssText = 'display:' + (STAT ? 'block' : 'none') + ';flex:0 0 44px;min-height:44px;box-sizing:border-box;margin:0;padding:0;font:inherit;font-size:16px;color:inherit;background:rgba(128,128,128,.28);border:1px solid rgba(128,128,128,.6);border-radius:6px;';
+  t.style.cssText = 'display:' + (STAT ? 'block' : 'none') + ';flex:0 0 44px;min-height:44px;box-sizing:border-box;margin:0;padding:0;font:inherit;font-size:16px;color:#eee;background:#3d3d3d;border:1px solid #777;border-radius:6px;';
   t.addEventListener('click', function (e) { e.preventDefault(); if (panelMode) setPanelCollapsed(true, true); else tell('toggle-status'); });
   b.appendChild(t);
   toggle = t;
@@ -172,10 +172,25 @@ function pathOf(el) {
   }
   return out.join('<');
 }
-function diag(what) {
-  if (window.__fugueDiagSent) return;
-  window.__fugueDiagSent = 1;
-  tell('diag ' + encodeURIComponent(what));
+function chromeVersion() {
+  var m = navigator.userAgent.match(/Chrome\/([0-9.]+)/);
+  return m ? m[1] : 'na';
+}
+// The latest layout state for Logs -> Copy (the host keeps the last line as a section). Classes only, never text.
+function sendDiag() {
+  if (!container) return;
+  var cs = getComputedStyle(container);
+  var sec = container.querySelector('.Section');
+  var rules = -1;
+  try { rules = panelStyle && panelStyle.sheet ? panelStyle.sheet.cssRules.length : -1; } catch (x) { rules = -2; }  // -2: a CSP-blocked sheet
+  tell('diag ' + encodeURIComponent(
+    (panelMode ? 'panel ' : 'menu ') + pathOf(container) +
+    ' disp=' + cs.display + ' h=' + Math.round(container.getBoundingClientRect().height) +
+    ' sheet=' + (panelStyle && panelStyle.parentNode ? 1 : 0) + ' rules=' + rules +
+    ' tab=' + (sec ? getComputedStyle(sec).display : '-') +
+    ' stack=' + (markedStack ? 1 : 0) + ' col=' + (PCOL ? 1 : 0) +
+    ' show=' + (showBtn && showBtn.style.display === 'block' ? 1 : 0) +
+    ' ua=' + chromeVersion()));
 }
 function closeList() { var was = !!overlay; if (overlay && overlay.parentNode) overlay.parentNode.removeChild(overlay); overlay = null; if (was) tell('list-closed'); return was; }
 // Escape closes the list; the host calls __fugueCompactClose() for the Android Back key when it can.
@@ -233,26 +248,44 @@ function uninstall() {
   if (observer) { observer.disconnect(); observer = null; }
 }
 )JS"
-R"JS(// ---- The tgui chat panel (NSV, Bee): its Stat tabs and its chat are one React page, so nothing in it is moved, removed or
-// inserted. The strip stays where it is, made invisible at a fixed 46 px by a stylesheet rule; our bar is a body-level overlay
-// drawn over its rectangle; a pick clicks the page's own button. The stat part can be hidden the same way (CSS only, on
-// marks set on three elements), and the page tells the host so it is remembered per server.
-var panelStyle = null;
+R"JS(// ---- The tgui chat panel (NSV, Bee): its Stat tabs and its chat are one React page. The strip keeps one row, our opaque bar
+// is that row (a child of the strip's slot), and the tab rows are hidden with inline styles set through CSSOM, which a
+// page's style-src CSP does not block; the stylesheet is only a helper, re-created if the page removes it. A pick clicks the
+// page's own button. The stat part is collapsed the same way, on marks set on three elements, and the page tells the host
+// so it is remembered per server.
+var panelStyle = null, markedStack = null, markedDrag = null, markedChat = null;
 function ensureStyle() {
-  if (panelStyle && panelStyle.parentNode) return;
+  if (panelStyle && panelStyle.parentNode && document.documentElement.contains(panelStyle)) return;
   panelStyle = document.createElement('style');
   panelStyle.id = 'fugue-compact-style';
   panelStyle.textContent =
     '.fugue-compact-panel .StatTabBackground{height:46px!important;min-height:46px!important;max-height:46px!important;overflow:hidden!important;padding:0!important;margin:0!important;border:0!important}' +
-    '.fugue-compact-panel .StatTabBackground>*{display:none!important}' +  // no rows kept: the slot is the bar's one row, the rest is the chat's
+    '.fugue-compact-panel .StatTabBackground>:not(#fugue-compact-tabs){display:none!important}' +  // no rows kept: the slot is the bar's one row
     '.fugue-stat-collapsed [data-fugue-stat="stack"],.fugue-stat-collapsed [data-fugue-stat="drag"]{display:none!important}' +
     '.fugue-stat-collapsed [data-fugue-stat="chat"]{height:100%!important}';
   (document.head || document.documentElement).appendChild(panelStyle);
+}
+// CSSOM writes: a style-src CSP blocks style elements and attributes from markup, not these.
+function force(el, prop, val) {
+  if (!el) return;
+  if (el.style.getPropertyValue(prop) === val && el.style.getPropertyPriority(prop) === 'important') return;
+  el.style.setProperty(prop, val, 'important');
+}
+function hideStripChildren(c) {
+  for (var i = 0; i < c.children.length; i++)
+    if (c.children[i].id !== 'fugue-compact-tabs') force(c.children[i], 'display', 'none');
+}
+function layoutStrip(c) {
+  if (!c) return;
+  force(c, 'height', '46px'); force(c, 'min-height', '46px'); force(c, 'max-height', '46px');
+  force(c, 'overflow', 'hidden'); force(c, 'padding', '0'); force(c, 'margin', '0'); force(c, 'border', '0');
+  hideStripChildren(c);
 }
 function markStack(c) {
   // The panel's layout: the stat Stack/Flex, then the drag handle (thin, holding the divider and its number input), then the
   // chat (its own tab strip). An inner Stack inside the stat panel is skipped: what follows it is not a handle.
   // Anything else: the layout is left alone (the strip is still folded, the stat part just cannot be hidden).
+  unmarkStack();
   var stack = null, drag = null, chat = null;
   for (var a = c.parentElement; a && a !== document.body; a = a.parentElement) {
     if (!(a.classList.contains('Stack') || a.classList.contains('Flex'))) continue;
@@ -263,6 +296,7 @@ function markStack(c) {
     stack = a; drag = d; chat = ch; break;
   }
   if (!stack) return false;
+  markedStack = stack; markedDrag = drag; markedChat = chat;
   stack.setAttribute('data-fugue-stat', 'stack');
   drag.setAttribute('data-fugue-stat', 'drag');
   chat.setAttribute('data-fugue-stat', 'chat');
@@ -271,23 +305,38 @@ function markStack(c) {
 function unmarkStack() {
   var m = document.querySelectorAll('[data-fugue-stat]');
   for (var i = 0; i < m.length; i++) m[i].removeAttribute('data-fugue-stat');
+  if (markedStack) markedStack.style.removeProperty('display');
+  if (markedDrag) markedDrag.style.removeProperty('display');
+  if (markedChat) markedChat.style.removeProperty('height');
+  markedStack = markedDrag = markedChat = null;
 }
 function syncBar() {
-  if (!panelMode || !bar || !container) return;
-  var r = container.getBoundingClientRect();
-  if (PCOL || r.width <= 0) { bar.style.display = 'none'; return; }
-  bar.style.display = 'flex';
-  bar.style.left = r.left + 'px';
-  bar.style.top = r.top + 'px';
-  bar.style.width = r.width + 'px';
-  bar.style.height = '46px';
+  if (!panelMode || !bar) return;
+  bar.style.display = PCOL ? 'none' : 'flex';  // the bar is the strip's one row, in its slot
+}
+function applyCollapse() {
+  if (!markedStack) return false;
+  if (PCOL) {
+    force(markedStack, 'display', 'none');
+    force(markedDrag, 'display', 'none');
+    force(markedChat, 'height', '100%');
+  } else {
+    markedStack.style.removeProperty('display');
+    markedDrag.style.removeProperty('display');
+    markedChat.style.removeProperty('height');
+  }
+  return true;
 }
 function setPanelCollapsed(on, tellHost) {
   PCOL = !!on;
+  var ok = applyCollapse();
+  if (PCOL && !ok) PCOL = false;  // nothing marked: nothing collapsed, so no restore button either
   document.documentElement.classList.toggle('fugue-stat-collapsed', PCOL);
   if (showBtn) showBtn.style.display = PCOL ? 'block' : 'none';
   if (tellHost) tell(PCOL ? 'panel-collapsed' : 'panel-shown');
   syncBar();
+  sendDiag();
+  return PCOL;
 }
 function installPanel() {
   var c = panelEl();
@@ -296,14 +345,14 @@ function installPanel() {
   panelMode = true;
   hideEl = null;
   ensureStyle();
+  layoutStrip(c);
   var stackOk = markStack(c);
   document.documentElement.classList.add('fugue-compact-panel');
   bar = buildBar();
-  bar.style.position = 'fixed';
+  bar.style.position = 'static';  // in the strip's own slot: one opaque row, no overlay arithmetic
+  bar.style.width = '100%';
   bar.style.zIndex = '2147482000';
-  bar.style.left = '0';
-  bar.style.top = '0';
-  document.body.appendChild(bar);
+  c.appendChild(bar);
   toggle.style.display = stackOk ? 'block' : 'none';
   showBtn = document.createElement('button');
   showBtn.type = 'button';
@@ -312,18 +361,17 @@ function installPanel() {
   var dn = document.createElement('span');
   dn.style.cssText = 'display:inline-block;margin-right:8px;vertical-align:middle;border-left:6px solid transparent;border-right:6px solid transparent;border-top:8px solid currentColor;';
   showBtn.insertBefore(dn, showBtn.firstChild);
-  showBtn.style.cssText = 'display:none;position:fixed;left:4px;top:4px;z-index:2147482000;min-height:44px;padding:0 14px;box-sizing:border-box;font:inherit;font-size:16px;color:#eee;background:rgba(60,60,60,.92);border:1px solid rgba(128,128,128,.7);border-radius:6px;';
+  showBtn.style.cssText = 'display:none;position:fixed;left:4px;top:4px;z-index:2147482000;min-height:44px;padding:0 14px;box-sizing:border-box;font:inherit;font-size:16px;color:#eee;background:#3d3d3d;border:1px solid #777;border-radius:6px;';
   showBtn.addEventListener('click', function (e) { e.preventDefault(); setPanelCollapsed(false, true); });
   document.body.appendChild(showBtn);
   refreshLabel();
-  observer = new MutationObserver(function () { schedule(); syncBar(); });
+  observer = new MutationObserver(function () { schedule(); });
   observer.observe(c, { childList: true, subtree: true, attributes: true, characterData: true });
   window.addEventListener('resize', syncBar);
-  panelTimer = setInterval(syncBar, 400);
+  panelTimer = setInterval(keepPanel, 1000);
   setPanelCollapsed(PCOL && stackOk, false);
   syncBar();
-  var dcs = getComputedStyle(c);
-  diag('panel ' + pathOf(c) + ' vis=' + dcs.visibility + ' op=' + dcs.opacity + ' disp=' + dcs.display + ' h=' + Math.round(c.getBoundingClientRect().height) + ' stack=' + (stackOk ? 1 : 0) + ' bar=' + Math.round(bar.getBoundingClientRect().width) + 'x' + Math.round(bar.getBoundingClientRect().height) + ' vp=' + window.innerWidth + 'x' + window.innerHeight);
+  sendDiag();
   return true;
 }
 function install() {
@@ -338,17 +386,34 @@ function install() {
   h.parentNode.insertBefore(bar, h);
   h.style.setProperty('display', 'none', 'important');
   refreshLabel();
-  diag('menu ' + pathOf(c) + ' hide=' + pathOf(h) + ' disp=' + getComputedStyle(h).display + ' vis=' + getComputedStyle(h).visibility + ' tabs=' + tabsOf(c).length);
+  sendDiag();
   observer = new MutationObserver(function () { schedule(); });
   observer.observe(c, { childList: true, subtree: true, attributes: true, characterData: true });
   return true;
 }
+// Every second and on every page mutation: the page may drop the style element, re-render the strip, or reset a style.
+function keepPanel() {
+  if (!panelMode || !container) return;
+  ensureStyle();
+  layoutStrip(container);
+  if (bar && bar.parentNode !== container) container.appendChild(bar);
+  if (!markedStack || !document.documentElement.contains(markedStack)) {
+    markStack(container);
+    if (toggle) toggle.style.display = markedStack ? 'block' : 'none';
+  }
+  applyCollapse();
+  if (PCOL && !markedStack) setPanelCollapsed(false, true);
+  syncBar();
+  if (++keepPanel.n % 5 === 0) sendDiag();
+}
+keepPanel.n = 0;
 function apply() {
   scheduled = false;
   if (!ON) { uninstall(); return; }
   if (container && (!container.isConnected || !bar || !bar.isConnected)) uninstall();
   if (!container) { install(); return; }
   if (tabsOf(container).length < MINTABS) { uninstall(); return; }
+  if (panelMode) keepPanel();
   refreshLabel();
 }
 function schedule() { if (scheduled) return; scheduled = true; setTimeout(apply, 60); }

@@ -10,6 +10,7 @@
 #include <QtTest>
 #include "tests/testmain.h"
 #include "shell/browserpane.h"
+#include "shell/compactdiag.h"
 #include "shell/compactmode.h"
 #include "shell/compactpopup.h"
 #include <QPainter>
@@ -27,8 +28,6 @@ using fugue::skin::ButtonInfo;
 using fugue::skin::Rect;
 
 namespace {
-QStringList g_logLines;
-void captureMessages(QtMsgType, const QMessageLogContext&, const QString& m) { g_logLines << m; }
 ButtonInfo button(const char* window, int x0, int y0, int x1, int y1) {
     ButtonInfo b;
     b.window = window;
@@ -508,19 +507,20 @@ function mk(n){ var b=document.createElement('div'); b.className='Button Button-
         auto* pane = loadPage(&host, tguiPanelHtml());
         pane->setGeometry(0, 0, 380, 420);
         eval(pane, "window.posted=[]; window.cef_to_byond=function(u){window.posted.push(u)}");
-        const QString before = eval(pane, "document.getElementById('react-root').outerHTML").toString();
+        const QString before = eval(pane, "document.getElementById('react-root').outerHTML.replace(/ style=\"[^\"]*\"/g,'')").toString();
         const int statTopBefore = eval(pane, "Math.round(document.querySelector('.StatBackground').getBoundingClientRect().top)").toInt();
         eval(pane, statTabsCompactScript(true, false, false));
         QTRY_VERIFY_WITH_TIMEOUT(eval(pane, "!!document.getElementById('fugue-compact-tabs')").toBool(), 8000);
-        // the bar is a body child over the strip, not part of the React tree; the tree differs only by the three marks
-        QVERIFY(!eval(pane, "!!document.getElementById('react-root').querySelector('#fugue-compact-tabs')").toBool());
-        QCOMPARE(eval(pane, "document.getElementById('react-root').outerHTML.replace(/ data-fugue-stat=\"[a-z]+\"/g,'')").toString(), before);
+        // the bar is the strip's own row (no overlay arithmetic); the tree differs only by marks, inline styles and that row
+        QVERIFY(eval(pane, "document.querySelector('.StatTabBackground > #fugue-compact-tabs') !== null").toBool());
+        QCOMPARE(eval(pane, "(function(){var r=document.getElementById('react-root').cloneNode(true); var b=r.querySelector('#fugue-compact-tabs'); if(b) b.remove(); r.querySelectorAll('[data-fugue-stat]').forEach(function(e){e.removeAttribute('data-fugue-stat')}); return r.outerHTML.replace(/ style=\"[^\"]*\"/g,'');})()").toString(), before);
+        QVERIFY(eval(pane, "getComputedStyle(document.getElementById('fugue-compact-tabs')).backgroundColor.startsWith('rgb(')").toBool());  // opaque
         // its space is collapsed to the one bar row: no tab rows are kept, and the stat content moves up under the bar
         QCOMPARE(eval(pane, "document.querySelector('.StatTabBackground').offsetHeight").toInt(), 46);
         QCOMPARE(eval(pane, "getComputedStyle(document.querySelector('.StatTabBackground .Section')).display").toString(), QString("none"));
         const int statTopAfter = eval(pane, "Math.round(document.querySelector('.StatBackground').getBoundingClientRect().top)").toInt();
         QVERIFY(statTopAfter < statTopBefore);
-        QVERIFY(statTopAfter >= eval(pane, "Math.round(document.getElementById('fugue-compact-tabs').getBoundingClientRect().bottom)").toInt());
+        QVERIFY(statTopAfter >= eval(pane, "Math.round(document.querySelector('.StatTabBackground').getBoundingClientRect().bottom)").toInt());
         QCOMPARE(eval(pane, "document.querySelector('[data-fugue-stat=stack]').id").toString(), QString("statstack"));  // the outer Stack, not an inner one
         // the one-time diagnostic for Logs -> Copy: classes only, and it says the strip was matched and the stack found
         QVERIFY(eval(pane, "window.posted.some(function(u){return u.indexOf('op=diag')>=0 && u.indexOf('StatTabBackground')>=0 && u.indexOf('stack%3D1')>=0})").toBool());
@@ -531,23 +531,25 @@ function mk(n){ var b=document.createElement('div'); b.className='Button Button-
         eval(pane, "Array.from(document.querySelectorAll('#fugue-compact-list div div')).find(function(r){return r.textContent==='OOC'}).click()");
         QTRY_COMPARE_WITH_TIMEOUT(eval(pane, "window.picked[window.picked.length-1]").toString(), QString("OOC"), 4000);
         QTRY_VERIFY_WITH_TIMEOUT(eval(pane, "document.querySelector('#fugue-compact-tabs button').textContent").toString().startsWith("OOC"), 4000);
-        // hide the stat part: the chat takes the whole pane; the page tells the host; a restore button is shown
+        // hide the stat part: the chat takes the whole pane; the page tells the host; a restore button is shown. The
+        // collapse holds without the stylesheet: inline styles set through CSSOM.
         QCOMPARE(eval(pane, "getComputedStyle(document.getElementById('fugue-compact-status-toggle')).display").toString(), QString("block"));
-        eval(pane, "document.getElementById('fugue-compact-status-toggle').click()");
-        QCOMPARE(eval(pane, "window.posted[window.posted.length-1]").toString(), QString("byond://__fugue_compact?op=panel-collapsed"));
+        eval(pane, "document.getElementById('fugue-compact-style').remove(); document.getElementById('fugue-compact-status-toggle').click()");
+        QCOMPARE(eval(pane, "window.posted.filter(function(u){return u.indexOf('op=diag')<0}).pop()").toString(), QString("byond://__fugue_compact?op=panel-collapsed"));  // the diag is not an op
         QCOMPARE(eval(pane, "getComputedStyle(document.querySelector('[data-fugue-stat=stack]')).display").toString(), QString("none"));
+        QCOMPARE(eval(pane, "document.querySelector('[data-fugue-stat=stack]').style.display").toString(), QString("none"));
         QCOMPARE(eval(pane, "getComputedStyle(document.getElementById('chatstack')).height").toString(), QString("420px"));
         QCOMPARE(eval(pane, "getComputedStyle(document.getElementById('fugue-compact-stat-show')).display").toString(), QString("block"));
         QCOMPARE(eval(pane, "getComputedStyle(document.getElementById('fugue-compact-tabs')).display").toString(), QString("none"));
         eval(pane, "document.getElementById('fugue-compact-stat-show').click()");
-        QCOMPARE(eval(pane, "window.posted[window.posted.length-1]").toString(), QString("byond://__fugue_compact?op=panel-shown"));
+        QCOMPARE(eval(pane, "window.posted.filter(function(u){return u.indexOf('op=diag')<0}).pop()").toString(), QString("byond://__fugue_compact?op=panel-shown"));
         QCOMPARE(eval(pane, "getComputedStyle(document.querySelector('[data-fugue-stat=stack]')).display").toString(), QString("block"));
         QCOMPARE(eval(pane, "getComputedStyle(document.getElementById('fugue-compact-stat-show')).display").toString(), QString("none"));
         // off: the page is as it was (after picking Status again, the tab the page started on)
         eval(pane, "document.querySelector('#tabs .Button').click()");
         eval(pane, "window.__fugueCompactTabs(false)");
         QTRY_VERIFY_WITH_TIMEOUT(!eval(pane, "!!document.getElementById('fugue-compact-tabs')").toBool(), 4000);
-        QCOMPARE(eval(pane, "document.getElementById('react-root').outerHTML").toString(), before);
+        QCOMPARE(eval(pane, "document.getElementById('react-root').outerHTML.replace(/ style=\"[^\"]*\"/g,'')").toString(), before);
         delete pane;
     }
     // A real recorded tgui page (FUGUE_PANEL_HTML, never part of the repository) with synthetic stat data: the strip keeps
@@ -579,9 +581,43 @@ function mk(n){ var b=document.createElement('div'); b.className='Button Button-
         QCOMPARE(eval(pane, "document.querySelector('.StatTabBackground').offsetHeight").toInt(), 46);
         const int statTopAfter = eval(pane, "Math.round(document.querySelector('.StatBackground').getBoundingClientRect().top)").toInt();
         QVERIFY(statTopAfter < statTopBefore);
-        QVERIFY(statTopAfter >= eval(pane, "Math.round(document.getElementById('fugue-compact-tabs').getBoundingClientRect().bottom)").toInt());
+        QVERIFY(statTopAfter >= eval(pane, "Math.round(document.querySelector('.StatTabBackground').getBoundingClientRect().bottom)").toInt());
         const QString dir = qEnvironmentVariable("FUGUE_SHOT_DIR");
         if (!dir.isEmpty()) QVERIFY(pane->grab().save(QDir(dir).filePath("8-real-panel-folded.png")));
+        // the up arrow really hides the stat part on the real structure, and Status brings it back
+        eval(pane, "document.getElementById('fugue-compact-status-toggle').click()");
+        QCOMPARE(eval(pane, "getComputedStyle(document.querySelector('[data-fugue-stat=stack]')).display").toString(), QString("none"));
+        eval(pane, "document.getElementById('fugue-compact-stat-show').click()");
+        QVERIFY(eval(pane, "getComputedStyle(document.querySelector('[data-fugue-stat=stack]')).display").toString() != "none");
+        delete pane;
+    }
+    // The page's theme class is not part of the rule: another theme (or none) hides the strip the same way.
+    void anotherThemeIsHandledTheSameWay() {
+        QWidget host;
+        host.resize(380, 420);
+        host.show();
+        QString html = tguiPanelHtml();
+        html.replace("theme-light", "theme-dark");
+        auto* pane = loadPage(&host, html);
+        pane->setGeometry(0, 0, 380, 420);
+        eval(pane, statTabsCompactScript(true));
+        QTRY_VERIFY_WITH_TIMEOUT(eval(pane, "!!document.getElementById('fugue-compact-tabs')").toBool(), 8000);
+        QCOMPARE(eval(pane, "document.querySelector('.StatTabBackground').offsetHeight").toInt(), 46);
+        QCOMPARE(eval(pane, "getComputedStyle(document.querySelector('.StatTabBackground .Section')).display").toString(), QString("none"));
+        delete pane;
+    }
+    // The page may drop the injected style element: it comes back, and the strip stays hidden meanwhile (inline styles).
+    void theStyleIsRecreatedIfThePageRemovesIt() {
+        QWidget host;
+        host.resize(380, 420);
+        host.show();
+        auto* pane = loadPage(&host, tguiPanelHtml());
+        pane->setGeometry(0, 0, 380, 420);
+        eval(pane, statTabsCompactScript(true));
+        QTRY_VERIFY_WITH_TIMEOUT(eval(pane, "!!document.getElementById('fugue-compact-tabs')").toBool(), 8000);
+        eval(pane, "document.getElementById('fugue-compact-style').remove()");
+        QCOMPARE(eval(pane, "getComputedStyle(document.querySelector('.StatTabBackground .Section')).display").toString(), QString("none"));  // inline, not the sheet
+        QTRY_VERIFY_WITH_TIMEOUT(eval(pane, "!!document.getElementById('fugue-compact-style')").toBool(), 4000);
         delete pane;
     }
     // Documentation screenshots of the synthetic tgui panel page (FUGUE_SHOT_DIR): folded strip, open list, stat part hidden.
@@ -859,7 +895,7 @@ window "chatpane"
         compact::init(QString());
         compact::setServer(QString());
     }
-    // The page's diag op reaches the log only in compact mode, one line, with CR/LF removed and 300 chars at most.
+    // The page's diag op is kept as the latest line (compact mode only): one line, CR/LF removed, 300 chars at most.
     void panelDiagIsSanitisedAndOnlyInCompactMode() {
         QTemporaryDir dir;
         compact::init(dir.filePath("settings.ini"));
@@ -872,28 +908,22 @@ window "chatpane"
         QVERIFY(w.compactActive());
         BrowseHost* host = w.browseHost();
         QVERIFY(host);
-        auto invoke = [host](const QString& op) { return QMetaObject::invokeMethod(host, "compactCommand", Q_ARG(QString, op)); };
-        g_logLines.clear();
-        QtMessageHandler prev = qInstallMessageHandler(captureMessages);
-        const bool invoked = invoke(QString("diag panel div.StatTabBackground\r\nforged line") + QString(400, QLatin1Char('A')));
-        qInstallMessageHandler(prev);
-        QVERIFY(invoked);
-        QCOMPARE(g_logLines.size(), 1);
-        QVERIFY(g_logLines[0].startsWith(QString("COMPACT-DIAG ")));
-        const QString body = g_logLines[0].mid(QString("COMPACT-DIAG ").length());
-        QCOMPARE(body.length(), 300);  // capped
-        QVERIFY(!body.contains(QLatin1Char('\n')) && !body.contains(QLatin1Char('\r')));
-        // compact off: nothing is logged
+        compactdiag::set(QString());
+        QVERIFY(QMetaObject::invokeMethod(host, "compactCommand", Q_ARG(QString, QString("diag panel div.StatTabBackground\r\nforged line") + QString(400, QLatin1Char('A')))));
+        const QString sec = compactdiag::section();
+        QVERIFY(sec.contains(QString("compact diag")));
+        QVERIFY(sec.contains(QString("panel div.StatTabBackground")));
+        const QString line = sec.split(QLatin1Char('\n')).value(1);
+        QCOMPARE(line.length(), 300);  // capped
+        QCOMPARE(sec.count(QLatin1Char('\n')), 2);  // header, one line, nothing after
+        // compact off: nothing is kept
         compact::setSetting(compact::Setting::Off);
         qputenv("FUGUE_COMPACT", "0");
         w.syncFromLive();
         QVERIFY(!w.compactActive());
-        g_logLines.clear();
-        prev = qInstallMessageHandler(captureMessages);
-        const bool invokedOff = invoke(QString("diag panel div.x"));
-        qInstallMessageHandler(prev);
-        QVERIFY(invokedOff);
-        QVERIFY(g_logLines.isEmpty());
+        compactdiag::set(QString());
+        QVERIFY(QMetaObject::invokeMethod(host, "compactCommand", Q_ARG(QString, "diag panel div.x")));
+        QVERIFY(compactdiag::section().isEmpty());
         qputenv("FUGUE_COMPACT", "1");
         compact::init(QString());
     }
