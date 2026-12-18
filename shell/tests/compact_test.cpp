@@ -39,6 +39,13 @@ std::vector<ButtonInfo> topRow() {
     for (int i = 0; i < 6; ++i) v.push_back(button("infobuttons", 4 + i * 84, 0, 4 + i * 84 + 80, 24));
     return v;
 }
+// NSV's infowindow (interface/skin.dmf): Changelog..Report Issue at 16..544, y 5..25, then Donate at 574 and Discord at 607.
+std::vector<ButtonInfo> nsvInfoRow() {
+    const int x[6] = {16, 104, 192, 280, 368, 466}, w[6] = {88, 88, 88, 88, 88, 78};
+    std::vector<ButtonInfo> v;
+    for (int i = 0; i < 6; ++i) v.push_back(button("infowindow", x[i], 5, x[i] + w[i], 25));
+    return v;
+}
 }  // namespace
 
 class CompactTest : public QObject {
@@ -161,33 +168,51 @@ private slots:
         in.rect = Rect{0, 40, 296, 64};  // another row altogether
         QCOMPARE(fugue::skin::foldableRows(b, {in}).size(), size_t(1));
     }
-    // Icon-only buttons (an image, no text: NSV's Discord and Donate) beside a folded row join its menu instead of staying blank.
+    // Icon-only buttons (an image, no text: NSV's Discord and Donate) beside a folded row join its menu instead of staying
+    // blank. Their limit is larger than a text button's, and a second icon may chain through the first.
     void iconOnlyButtonsJoinTheRowBesideThem() {
-        auto b = topRow();
-        b.resize(3);  // Changelog Rules Wiki at 4..252, y 0..24
-        ButtonInfo discord = button("infobuttons", 260, 2, 280, 22);  // right beside the row (within kRowGap)
+        auto b = nsvInfoRow();  // 16..544, y 5..25
+        ButtonInfo donate = button("infowindow", 574, 5, 594, 25);  // 30 px from the row
+        donate.hasText = false;
+        donate.iconOnly = true;
+        ButtonInfo discord = button("infowindow", 607, 5, 627, 25);  // 63 px from the row: beyond kRowGap, within the icon limit
         discord.hasText = false;
         discord.iconOnly = true;
-        ButtonInfo other = button("elsewhere", 260, 2, 280, 22);  // another window: never joined
+        ButtonInfo other = button("elsewhere", 574, 5, 594, 25);  // another window: never joined
         other.hasText = false;
         other.iconOnly = true;
-        ButtonInfo below = button("infobuttons", 260, 60, 280, 80);  // another screen row
+        ButtonInfo below = button("infowindow", 574, 60, 594, 80);  // another screen row
         below.hasText = false;
         below.iconOnly = true;
-        b.push_back(discord);
-        b.push_back(other);
-        ButtonInfo far = button("infobuttons", 900, 2, 920, 22);  // a gear/zoom icon far to the right on the same band: stays
+        ButtonInfo far = button("infowindow", 1200, 5, 1220, 25);  // a gear/zoom icon far to the right on the same band: stays
         far.hasText = false;
         far.iconOnly = true;
+        b.push_back(donate);
+        b.push_back(discord);
+        b.push_back(other);
         b.push_back(below);
         b.push_back(far);
         const auto rows = fugue::skin::foldableRows(b, {});
         QCOMPARE(rows.size(), size_t(1));  // the icon-only buttons are not part of the text row
-        const auto joins = fugue::skin::iconJoins(b, rows);
-        QCOMPARE(joins.size(), size_t(1));  // not the other window, the other screen row, or the far one
-        QCOMPARE(joins[0].first, 3);
-        QCOMPARE(joins[0].second, 0);
+        auto joins = fugue::skin::iconJoins(b, rows);
+        QCOMPARE(joins.size(), size_t(2));  // not the other window, the other screen row, or the far one
+        QCOMPARE(joins[0].first, 6);        // Donate first (nearest), then Discord
+        QCOMPARE(joins[1].first, 7);
         QVERIFY(fugue::skin::iconJoins(b, {}).empty());  // no row beside it: it stays as drawn
+        // The live NSV infowindow at phone width: the row is squeezed (328..551), so Discord (624) is 73 px out, 13 px
+        // past Donate (603): it still joins, through Donate.
+        auto live = std::vector<ButtonInfo>{button("infowindow", 328, 5, 364, 25), button("infowindow", 364, 5, 404, 25),
+                                           button("infowindow", 404, 5, 439, 25), button("infowindow", 439, 5, 475, 25),
+                                           button("infowindow", 475, 5, 515, 25), button("infowindow", 525, 5, 551, 25)};
+        ButtonInfo liveDonate = button("infowindow", 603, 5, 623, 25), liveDiscord = button("infowindow", 624, 5, 644, 25);
+        for (auto* p : {&liveDonate, &liveDiscord}) {
+            p->hasText = false;
+            p->iconOnly = true;
+            live.push_back(*p);
+        }
+        const auto liveRows = fugue::skin::foldableRows(live, {});
+        QCOMPARE(liveRows.size(), size_t(1));
+        QCOMPARE(fugue::skin::iconJoins(live, liveRows).size(), size_t(2));
     }
     void twoRowsInOneWindow() {
         auto b = topRow();
