@@ -11,6 +11,7 @@ struct State {
     std::mutex mu;
     QString path;  // empty: in memory only
     Setting setting = Setting::Auto;
+    QString server;  // scope of the status-pane state (host_port); empty: the unscoped default
     bool collapsed = false;
     double restore = 50;
 };
@@ -24,12 +25,28 @@ int forcedFromEnv() {
     if (v == "0") return 0;
     return -1;
 }
+// NOTE: settings.ini is shared with the sign-in / account settings (other groups in the same file). Everything here
+// lives under the "compact/" group so the two never collide; the per-server status state is
+// "compact/servers/<host_port>/...". Nothing outside "compact/" is read or written here.
+QString serverGroup(const State& s) {
+    QString k = s.server;
+    k.replace(QLatin1Char('/'), QLatin1Char('_')).replace(QLatin1Char('\\'), QLatin1Char('_'));
+    return k.isEmpty() ? QStringLiteral("compact") : QStringLiteral("compact/servers/") + k;
+}
 void save(State& s) {
     if (s.path.isEmpty()) return;
     QSettings f(s.path, QSettings::IniFormat);
     f.setValue(QStringLiteral("compact/mode"), s.setting == Setting::Off ? QStringLiteral("off") : QStringLiteral("auto"));
-    f.setValue(QStringLiteral("compact/statusCollapsed"), s.collapsed);
-    f.setValue(QStringLiteral("compact/statusRestorePct"), s.restore);
+    f.setValue(serverGroup(s) + QStringLiteral("/statusCollapsed"), s.collapsed);
+    f.setValue(serverGroup(s) + QStringLiteral("/statusRestorePct"), s.restore);
+}
+void loadServer(State& s) {
+    s.collapsed = false;  // default for a server never seen: the status pane shown, half and half
+    s.restore = 50;
+    if (s.path.isEmpty()) return;
+    QSettings f(s.path, QSettings::IniFormat);
+    s.collapsed = f.value(serverGroup(s) + QStringLiteral("/statusCollapsed"), false).toBool();
+    s.restore = std::clamp(f.value(serverGroup(s) + QStringLiteral("/statusRestorePct"), 50.0).toDouble(), 0.0, 100.0);
 }
 }  // namespace
 
@@ -54,8 +71,14 @@ void init(const QString& settingsPath) {
     if (settingsPath.isEmpty()) return;
     QSettings f(settingsPath, QSettings::IniFormat);
     s.setting = f.value(QStringLiteral("compact/mode")).toString() == QStringLiteral("off") ? Setting::Off : Setting::Auto;
-    s.collapsed = f.value(QStringLiteral("compact/statusCollapsed"), false).toBool();
-    s.restore = std::clamp(f.value(QStringLiteral("compact/statusRestorePct"), 50.0).toDouble(), 0.0, 100.0);
+    loadServer(s);
+}
+
+void setServer(const QString& key) {
+    State& s = state();
+    std::lock_guard<std::mutex> lock(s.mu);
+    s.server = key;
+    loadServer(s);
 }
 
 Setting setting() {

@@ -19,8 +19,8 @@ namespace fugue::skin {
 //     (button-type empty or pushbutton: a group or a saved is-checked does not matter), has text and a command, and is at most kRowMaxH px tall and kButtonMaxW wide;
 //   * buttons are one row when they are in the same window, their vertical extents overlap by at least half of the
 //     shorter one, and each one starts at or after the end of the one before it, at most kRowGap px away;
-//   * a row is folded only when it has kFoldMin (3) or more buttons, and no INPUT control of the same window shares
-//     its vertical extent: a button beside the chat bar (Say, Hotkeys) is something to tap, not a link list;
+//   * a row is folded only when it has kFoldMin (3) or more buttons, and no INPUT control in ANY pane of the window shares
+//     its screen row (vertical extent): a button beside the chat bar (Say, Hotkeys) is something to tap, not a link list;
 //   * everything else stays as the skin drew it. Two buttons, a lone button, an icon-only or toggle button, a tall
 //     button and a button in a popup window are never touched.
 constexpr int kFoldMin = 3;
@@ -82,7 +82,7 @@ inline std::vector<std::vector<int>> foldableRows(const std::vector<ButtonInfo>&
         }
         bool beside = false;
         for (const ButtonInfo& in : inputs)
-            if (in.window == buttons[seed].window && overlapY(extent, in.rect) > 0) beside = true;
+            if (overlapY(extent, in.rect) > 0) beside = true;  // any pane: rects are screen space
         if (!beside) rows.push_back(std::move(row));
     }
     return rows;

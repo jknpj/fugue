@@ -68,16 +68,21 @@ function score(c) {
   if (/\b(tabs?|menu|nav)\b/i.test(cls(c)) || /tabs?|menu|nav/i.test(c.id || '')) s += 20;
   return s;
 }
+// Only a recognised statbrowser page is ever touched. The tg / Bee statbrowser is a static page with
+// <div id="menu"> (the tab strip: one div.button > a per tab) and <div id="statcontent">. tgui windows (#react-root),
+// tgchat and any other page are skipped outright: there is no generic "list near the top" heuristic.
+function foreign() {
+  return !!(document.getElementById('react-root') || document.getElementById('chat') ||
+    document.querySelector('.tgui, [class*="tgui-"], [class*="Chat"], #tgui-root, [data-tgui]'));
+}
+function recognised() {
+  return !foreign() && !!document.getElementById('menu') && !!document.getElementById('statcontent');
+}
 function detect() {
-  var best = null, bestScore = 0;
-  var list = document.querySelectorAll('#menu,[role="tablist"],nav,ul,ol,div,section,header');
-  var n = Math.min(list.length, 600);
-  for (var i = 0; i < n; i++) {
-    var s = score(list[i]);
-    // Prefer the outermost match on a tie, so a strip that wraps rows in a div is taken whole.
-    if (s > bestScore) { best = list[i]; bestScore = s; }
-  }
-  return best;
+  if (!recognised()) return null;
+  var m = document.getElementById('menu');
+  if (tabsOf(m).filter(function (k) { return k.matches('.button') || k.querySelector('.button, a'); }).length < MINTABS) return null;
+  return score(m) > 0 ? m : null;
 }
 function buildBar() {
   var b = document.createElement('div');
@@ -113,7 +118,9 @@ function refreshLabel() {
   var text = cur ? norm(cur.textContent) : (tabs.length ? norm(tabs[0].textContent) : '');
   label.textContent = text + '  \u25BE';
 }
-function closeList() { if (overlay && overlay.parentNode) overlay.parentNode.removeChild(overlay); overlay = null; }
+function closeList() { var was = !!overlay; if (overlay && overlay.parentNode) overlay.parentNode.removeChild(overlay); overlay = null; return was; }
+// Escape closes the list; the host calls __fugueCompactClose() for the Android Back key when it can.
+document.addEventListener('keydown', function (e) { if (overlay && (e.key === 'Escape' || e.key === 'Esc')) { e.preventDefault(); e.stopPropagation(); closeList(); } }, true);
 function openList() {
   if (!container) return;
   closeList();
@@ -179,6 +186,7 @@ function apply() {
 }
 function schedule() { if (scheduled) return; scheduled = true; setTimeout(apply, 60); }
 window.__fugueCompactTabs = function (on) { ON = !!on; schedule(); };
+window.__fugueCompactClose = function () { return closeList(); };
 window.__fugueCompactStatus = function (offered) { STAT = !!offered; if (toggle) toggle.style.display = STAT ? 'block' : 'none'; };
 window.__fugueCompactTabsState = function () { return { on: ON, installed: !!container, label: label ? label.textContent : '', toggle: !!toggle && toggle.style.display !== 'none' }; };
 // Tabs are often created after load: watch the document until a strip shows up, then the strip itself.
@@ -186,7 +194,9 @@ function start() {
   apply();
   var docObserver = new MutationObserver(function () { if (ON && (!container || !container.isConnected)) schedule(); });
   docObserver.observe(document.documentElement, { childList: true, subtree: true });
-  setTimeout(apply, 500); setTimeout(apply, 1500);
+  setTimeout(apply, 500);
+  // Last probe. A page that is still not a recognised statbrowser is not going to become one: stop watching it.
+  setTimeout(function () { apply(); if (!container && !recognised()) docObserver.disconnect(); }, 1500);
 }
 if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start); else start();
 })();)JS";

@@ -946,6 +946,11 @@ void SkinWindow::apply(const skin::SkinSnapshot& s) {
             statusFirst_ = found.firstIsStatus;
             for (const skin::Splitter& sp : s.tree.splitters)
                 if (sp.path == found.path) statusSplit_ = sp;
+        } else if (statusKnown_ && !statusPath_.empty()) {
+            // The pane is collapsed, so the control search finds nothing; the divider itself still has a box in the CURRENT
+            // layout (rotation, resize), and the restore button is placed from that, never from the box last seen.
+            for (const skin::Splitter& sp : s.tree.splitters)
+                if (sp.path == statusPath_ && !sp.box.empty()) statusSplit_ = sp;
         }
     } else
         statusKnown_ = false;
@@ -1450,7 +1455,8 @@ void SkinWindow::unfoldButtons() {
 }
 
 // Runs before the controls are placed: decides which BUTTON rows are folded (skin/compactlayout.h has the rule) and keeps
-// their menu buttons in place. A folded button is only hidden: it stays a widget, and a pick in the menu clicks it.
+// their menu buttons in place. A folded button is not placed at all (it is hidden with the other unplaced controls); the
+// row keeps each button's label and command, and a pick in the menu emits buttonCommand(command) for the one chosen.
 void SkinWindow::foldButtons(const skin::SkinSnapshot& s) {
     std::map<std::string, FoldedRow> next;
     std::set<std::string> folded;

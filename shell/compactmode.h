@@ -26,6 +26,9 @@ bool available();
 
 // Reads and writes the settings file (settings.ini in the state directory). Without init() the state is in memory.
 void init(const QString& settingsPath);
+// Scopes the status-pane state to one server (the world key, host_port): each server remembers its own collapse and restore
+// split, defaulting to shown at 50. Call after init(). The keys live under compact/ in the shared settings.ini.
+void setServer(const QString& key);
 
 Setting setting();
 void setSetting(Setting s);

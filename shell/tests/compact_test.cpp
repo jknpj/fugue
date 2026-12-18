@@ -13,6 +13,7 @@
 #include "shell/compactmode.h"
 #include "shell/compactpopup.h"
 #include <QPainter>
+#include <QSettings>
 #include <QPixmap>
 
 #include "shell/skinwindow.h"
@@ -80,6 +81,35 @@ private slots:
         QVERIFY(!compact::statusCollapsed());
         compact::init(QString());
     }
+    // The collapse state is per server (and shares settings.ini with the sign-in settings, under compact/ only).
+    void statusStateIsPerServer() {
+        QTemporaryDir dir;
+        const QString path = dir.filePath("settings.ini");
+        {
+            QSettings other(path, QSettings::IniFormat);
+            other.setValue("signin/user", "kept");  // somebody else's key in the same file
+        }
+        compact::init(path);
+        compact::setServer("host-a_6000");
+        QVERIFY(!compact::statusCollapsed());  // a server never seen: shown, half and half
+        QCOMPARE(compact::statusRestorePct(), 50.0);
+        compact::setStatusCollapsed(true);
+        compact::setStatusRestorePct(30);
+        compact::setServer("host-b_6001");
+        QVERIFY(!compact::statusCollapsed());  // the other server is unaffected
+        QCOMPARE(compact::statusRestorePct(), 50.0);
+        compact::setStatusRestorePct(70);
+        compact::init(path);  // a new session
+        compact::setServer("host-a_6000");
+        QVERIFY(compact::statusCollapsed());
+        QCOMPARE(compact::statusRestorePct(), 30.0);
+        compact::setServer("host-b_6001");
+        QVERIFY(!compact::statusCollapsed());
+        QCOMPARE(compact::statusRestorePct(), 70.0);
+        QCOMPARE(QSettings(path, QSettings::IniFormat).value("signin/user").toString(), QString("kept"));
+        compact::init(QString());
+        compact::setServer(QString());
+    }
 
     // ---- buttons -> one menu ----
     void sixButtonRowFoldsToOneGroup() {
@@ -126,7 +156,9 @@ private slots:
         in.window = "input";
         in.rect = Rect{0, 0, 296, 24};
         QVERIFY(fugue::skin::foldableRows(b, {in}).empty());  // Say / Hotkeys beside the bar are things to tap
-        in.window = "elsewhere";
+        in.window = "elsewhere";  // another pane, but the same screen row: still beside the bar
+        QVERIFY(fugue::skin::foldableRows(b, {in}).empty());
+        in.rect = Rect{0, 40, 296, 64};  // another row altogether
         QCOMPARE(fugue::skin::foldableRows(b, {in}).size(), size_t(1));
     }
     void twoRowsInOneWindow() {
@@ -275,6 +307,14 @@ window.removeTab=function(name){ var e=document.getElementById(name); if(e) menu
         QCOMPARE(rows, QString("Status,MC,Tickets,Admin"));
         eval(pane, "document.getElementById('fugue-compact-list').click()");  // close
         QVERIFY(!eval(pane, "!!document.getElementById('fugue-compact-list')").toBool());
+        // Escape closes the list too
+        eval(pane, "document.querySelector('#fugue-compact-tabs button').click()");
+        QVERIFY(eval(pane, "!!document.getElementById('fugue-compact-list')").toBool());
+        eval(pane, "document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}))");
+        QVERIFY(!eval(pane, "!!document.getElementById('fugue-compact-list')").toBool());
+        eval(pane, "document.querySelector('#fugue-compact-tabs button').click()");
+        QVERIFY(eval(pane, "window.__fugueCompactClose()").toBool());  // the host's Back key
+        QVERIFY(!eval(pane, "!!document.getElementById('fugue-compact-list')").toBool());
         // switching it off puts the page's own strip back
         eval(pane, "window.__fugueCompactTabs(false)");
         QTRY_VERIFY_WITH_TIMEOUT(!eval(pane, "!!document.getElementById('fugue-compact-tabs')").toBool(), 4000);
@@ -334,25 +374,43 @@ tab_change('Status');
         QCOMPARE(eval(pane, "getComputedStyle(document.getElementById('nav')).display").toString(), QString("block"));
         delete pane;
     }
-    void aStripWithAnyClassNamesIsDetected() {
+    // Pages that are not a statbrowser stay byte-identical: no marker, no transform, whatever their shape.
+    void checkLeftAlone(const QString& html) {
         QWidget host;
         host.resize(380, 320);
         host.show();
-        // Not tg's markup: a ul of li tabs under a nav, active marked by aria-selected.
-        auto* pane = loadPage(&host, "<html><body><nav class=top><ul role=tablist><li role=tab aria-selected=false>One</li>"
-                                     "<li role=tab aria-selected=true>Two</li><li role=tab aria-selected=false>Three</li>"
-                                     "<li role=tab aria-selected=false>Four</li></ul></nav><div>content</div></body></html>");
+        auto* pane = loadPage(&host, html);
+        const QString before = eval(pane, "document.documentElement.outerHTML").toString();
         eval(pane, statTabsCompactScript(true));
-        QTRY_VERIFY_WITH_TIMEOUT(eval(pane, "!!document.getElementById('fugue-compact-tabs')").toBool(), 8000);
-        QVERIFY(eval(pane, "document.querySelector('#fugue-compact-tabs button').textContent").toString().startsWith("Two"));
+        QTest::qWait(2000);  // past the last probe
+        QCOMPARE(eval(pane, "document.documentElement.outerHTML").toString(), before);
+        QVERIFY(!eval(pane, "!!document.getElementById('fugue-compact-tabs')").toBool());
         delete pane;
+    }
+    void aGenericTablistPageIsLeftAlone() {
+        checkLeftAlone("<html><body><nav class=top><ul role=tablist><li role=tab aria-selected=false>One</li>"
+                       "<li role=tab aria-selected=true>Two</li><li role=tab aria-selected=false>Three</li>"
+                       "<li role=tab aria-selected=false>Four</li></ul></nav><div>content</div></body></html>");
+    }
+    void aTguiTabsPageIsLeftAlone() {
+        // tgui's Tabs (a React tree) with a #menu of its own for good measure: #react-root skips the page outright.
+        checkLeftAlone("<html><body><div id=react-root><div class='Tabs Tabs--horizontal'><div class='Tabs__tab'>Overview</div>"
+                       "<div class='Tabs__tab Tabs__tab--selected'>Data</div><div class='Tabs__tab'>Log</div><div class='Tabs__tab'>Misc</div></div>"
+                       "<div id=menu><div class=button>A</div><div class=button>B</div><div class=button>C</div></div><div id=statcontent></div></div></body></html>");
+    }
+    void aChatPageIsLeftAlone() {
+        checkLeftAlone("<html><body><div id=chat><div class=ChatTabs><a class=tab>Game</a><a class='tab active'>Loot</a><a class=tab>OOC</a>"
+                       "<a class=tab>Admin</a></div><div class=messages>hello</div></div></body></html>");
+    }
+    void aBulletedListPageIsLeftAlone() {
+        checkLeftAlone("<html><body><h1>Rules</h1><ul><li>No</li><li>Cheating</li><li>Be kind</li><li>Have fun</li></ul></body></html>");
     }
 #endif
 
     // ---- the window ----
-    static std::string windowSkin() {
-        // A top row of four link buttons, and the chat bar with two buttons beside it; a status pane (INFO) over a chat.
-        return R"(window "main"
+    static std::string windowSkin(bool statusBesideOnTheRight = false) {
+        // A top row of four link buttons; a status pane (INFO) over a chat (or, with statusBesideOnTheRight, to the right of it).
+        std::string skin = R"(window "main"
     elem "main"
         type = MAIN
         size = 400x300
@@ -429,6 +487,38 @@ window "chatpane"
         anchor1 = 0,0
         anchor2 = 100,100
 )";
+        if (statusBesideOnTheRight) {
+            auto swap = [&](const std::string& a, const std::string& b) {
+                const size_t i = skin.find(a);
+                if (i != std::string::npos) skin.replace(i, a.size(), b);
+            };
+            swap("left = \"statpane\"\n        right = \"chatpane\"\n        splitter = 50\n        is-vert = false", "left = \"chatpane\"\n        right = \"statpane\"\n        splitter = 50\n        is-vert = true");
+        }
+        return skin;
+    }
+    // The restore button follows the CURRENT layout: after a resize it still sits at the pane's outer corner, inside the window.
+    void showButtonFollowsAResizeWhileCollapsed() {
+        QTemporaryDir dir;
+        compact::init(dir.filePath("settings.ini"));
+        compact::setServer("resize_6000");
+        SkinWindow w;
+        w.resize(400, 300);
+        w.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&w));
+        QVERIFY(w.loadSkin(windowSkin(true)).isEmpty());  // status on the right, chat on the left
+        w.syncFromLive();
+        QVERIFY(w.statusToggleAvailable());
+        w.toggleStatusPane();
+        QVERIFY(w.statusShowButton() && w.statusShowButton()->isVisible());
+        QCOMPARE(w.statusShowButton()->geometry().right(), 399);  // the right edge of the 400-wide window
+        w.resize(300, 300);
+        w.syncFromLive();
+        QCOMPARE(w.statusShowButton()->geometry().right(), 299);  // not left where the 400-wide layout had it
+        w.resize(520, 260);
+        w.syncFromLive();
+        QCOMPARE(w.statusShowButton()->geometry().right(), 519);
+        compact::init(QString());
+        compact::setServer(QString());
     }
     void windowFoldsButtonsAndTogglesTheStatusPane() {
         QTemporaryDir dir;

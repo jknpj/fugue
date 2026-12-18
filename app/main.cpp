@@ -421,6 +421,7 @@ int clientMain(int argc, char** argv) {  // called by app/launcher.cpp's main() 
     // Compact mobile layout setting and the status pane state (shell/compactmode.h) live in the state directory.
     fugue::shell::compact::init(QString::fromStdString(cfg.stateDir.empty() ? fugue::net::defaultStateDir() : cfg.stateDir) +
                                 QStringLiteral("/settings.ini"));
+    fugue::shell::compact::setServer(QString::fromStdString(fugue::skin::worldKeyFor(cfg.host, cfg.port)));
     fugue::shell::SkinWindow win;
 #ifdef Q_OS_ANDROID
     fugue::app::androidDiagCheckpoint(QStringLiteral("[android] SkinWindow: constructed"));
