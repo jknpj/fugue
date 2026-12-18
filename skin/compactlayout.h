@@ -106,7 +106,13 @@ inline std::vector<std::pair<int, int>> iconJoins(const std::vector<ButtonInfo>&
                 y1 = std::max(y1, buttons[k].rect.y1);
             }
             const int lo = std::max(y0, b.rect.y0), hi = std::min(y1, b.rect.y1);
-            if (std::max(0, hi - lo) * 2 >= std::min(y1 - y0, b.rect.dy())) {
+            int x0 = first.rect.x0, x1 = first.rect.x1;
+            for (int k : rows[r]) {
+                x0 = std::min(x0, buttons[k].rect.x0);
+                x1 = std::max(x1, buttons[k].rect.x1);
+            }
+            const int gap = std::max({0, b.rect.x0 - x1, x0 - b.rect.x1});  // the same adjacency as the text buttons of the row
+            if (gap <= kRowGap && std::max(0, hi - lo) * 2 >= std::min(y1 - y0, b.rect.dy())) {
                 out.emplace_back(int(i), int(r));
                 break;
             }

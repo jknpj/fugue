@@ -11,6 +11,7 @@
 #include <cctype>
 #include <cmath>
 #include <set>
+#include <QRegularExpression>
 #include <QCloseEvent>
 #include <QCursor>
 #include <cstdlib>
@@ -1515,6 +1516,7 @@ void SkinWindow::foldButtons(const skin::SkinSnapshot& s) {
             for (const auto& [bi, ri] : joins) {
                 if (ri != rowNo) continue;
                 QString label = QString::fromStdString(commands[bi]).trimmed();
+                label = label.section(QRegularExpression("\\s"), 0, 0);  // the verb only, not its arguments
                 label.replace(QLatin1Char('-'), QLatin1Char(' ')).replace(QLatin1Char('_'), QLatin1Char(' '));
                 if (!label.isEmpty()) label[0] = label[0].toUpper();
                 fr.members.push_back(keys[bi]);

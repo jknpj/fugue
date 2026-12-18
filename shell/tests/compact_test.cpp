@@ -165,22 +165,26 @@ private slots:
     void iconOnlyButtonsJoinTheRowBesideThem() {
         auto b = topRow();
         b.resize(3);  // Changelog Rules Wiki at 4..252, y 0..24
-        ButtonInfo discord = button("infobuttons", 600, 2, 620, 22);
+        ButtonInfo discord = button("infobuttons", 260, 2, 280, 22);  // right beside the row (within kRowGap)
         discord.hasText = false;
         discord.iconOnly = true;
-        ButtonInfo other = button("elsewhere", 600, 2, 620, 22);  // another window: never joined
+        ButtonInfo other = button("elsewhere", 260, 2, 280, 22);  // another window: never joined
         other.hasText = false;
         other.iconOnly = true;
-        ButtonInfo below = button("infobuttons", 600, 60, 620, 80);  // another screen row
+        ButtonInfo below = button("infobuttons", 260, 60, 280, 80);  // another screen row
         below.hasText = false;
         below.iconOnly = true;
         b.push_back(discord);
         b.push_back(other);
+        ButtonInfo far = button("infobuttons", 900, 2, 920, 22);  // a gear/zoom icon far to the right on the same band: stays
+        far.hasText = false;
+        far.iconOnly = true;
         b.push_back(below);
+        b.push_back(far);
         const auto rows = fugue::skin::foldableRows(b, {});
         QCOMPARE(rows.size(), size_t(1));  // the icon-only buttons are not part of the text row
         const auto joins = fugue::skin::iconJoins(b, rows);
-        QCOMPARE(joins.size(), size_t(1));
+        QCOMPARE(joins.size(), size_t(1));  // not the other window, the other screen row, or the far one
         QCOMPARE(joins[0].first, 3);
         QCOMPARE(joins[0].second, 0);
         QVERIFY(fugue::skin::iconJoins(b, {}).empty());  // no row beside it: it stays as drawn
@@ -450,7 +454,7 @@ tab_change('Status');
         return R"(<html><body style="margin:0;height:100vh"><div id="react-root" style="height:100vh"><div class="Pane" style="height:100%">
 <div class="Stack Stack--vertical Flex" style="height:60%"><div class="Flex__item"><div class="StatTabBackground"><div class="Section"><div class="Section__content" id="tabs"></div></div></div></div><div class="StatBackground">rows</div></div>
 <div class="Box" id="drag" style="height:10px"></div>
-<div class="Stack Stack--vertical Flex" id="chatstack" style="height:40%"><div>chat tabs</div><div>chat lines</div></div></div></div>
+<div class="Stack Stack--vertical Flex" id="chatstack" style="height:40%"><div class="ChatTabs">chat tabs</div><div>chat lines</div></div></div></div>
 <script>window.picked=[]; var host=document.getElementById('tabs');
 function mk(n){ var b=document.createElement('div'); b.className='Button Button--color--transparent'+(n==='Status'?' Button--selected':''); b.textContent=n;
   b.addEventListener('click',function(){ window.picked.push(n); Array.from(host.children).forEach(function(c){ c.className='Button Button--color--transparent'+(c===b?' Button--selected':''); }); }); host.appendChild(b); }
@@ -518,6 +522,72 @@ function mk(n){ var b=document.createElement('div'); b.className='Button Button-
         eval(pane, "document.getElementById('fugue-compact-status-toggle').click()");
         QTest::qWait(300);
         QVERIFY(pane->grab().save(QDir(dir).filePath("7-tgui-panel-stat-hidden.png")));
+        delete pane;
+    }
+    // An inner Stack inside the stat panel: the outer Stack (the one with the drag handle and the chat after it) is what gets hidden.
+    void anInnerStackInTheStatPanelDoesNotGetTheWrongElementHidden() {
+        QWidget host;
+        host.resize(380, 420);
+        host.show();
+        QString html = tguiPanelHtml();
+        html.replace("<div class=\"StatTabBackground\">", "<div class=\"Stack\" id=\"inner\"><div class=\"StatTabBackground\">")
+            .replace("<div class=\"StatBackground\">rows</div>", "</div><div class=\"StatBackground\">rows</div>");
+        auto* pane = loadPage(&host, html);
+        pane->setGeometry(0, 0, 380, 420);
+        eval(pane, "window.posted=[]; window.cef_to_byond=function(u){window.posted.push(u)}");
+        eval(pane, statTabsCompactScript(true, false, true));
+        QTRY_VERIFY_WITH_TIMEOUT(eval(pane, "!!document.getElementById('fugue-compact-tabs') || !!document.getElementById('fugue-compact-stat-show')").toBool(), 8000);
+        QCOMPARE(eval(pane, "document.getElementById('inner').hasAttribute('data-fugue-stat')").toBool(), false);
+        QCOMPARE(eval(pane, "document.querySelector('[data-fugue-stat=stack]') === document.getElementById('inner').parentElement.closest('.Stack')").toBool(), true);
+        delete pane;
+    }
+    // No drag handle / chat after the Stack: the layout is left alone, the dropdown still works and no collapse is offered.
+    void aPanelWithoutTheExpectedLayoutIsFoldedButNotCollapsed() {
+        QWidget host;
+        host.resize(380, 420);
+        host.show();
+        QString html = tguiPanelHtml();
+        html.replace("<div class=\"Box\" id=\"drag\" style=\"height:10px\"></div>", "<div class=\"Box\" id=\"drag\">drag text</div>");
+        auto* pane = loadPage(&host, html);
+        pane->setGeometry(0, 0, 380, 420);
+        eval(pane, statTabsCompactScript(true, false, false));
+        QTRY_VERIFY_WITH_TIMEOUT(eval(pane, "!!document.getElementById('fugue-compact-tabs')").toBool(), 8000);
+        QCOMPARE(eval(pane, "document.querySelectorAll('[data-fugue-stat]').length").toInt(), 0);
+        QCOMPARE(eval(pane, "getComputedStyle(document.getElementById('fugue-compact-status-toggle')).display").toString(), QString("none"));
+        delete pane;
+    }
+    // The Stat strip mounts only after the first stat payload, long after the page loaded: it is still folded.
+    void aStripThatMountsFiveSecondsLateIsStillFolded() {
+        QWidget host;
+        host.resize(380, 420);
+        host.show();
+        QString html = tguiPanelHtml();
+        html.replace("<div class=\"Section__content\" id=\"tabs\"></div>", "<div class=\"Section__content\" id=\"tabs\"></div><div id=\"late\" hidden></div>");
+        html.replace("['Status','Faction','Admin','Ghost','IC','Mentor','Object','OOC','Preferences'].forEach(mk);",
+                     "setTimeout(function(){ ['Status','Faction','Admin','Ghost','IC','Mentor','Object','OOC','Preferences'].forEach(mk); }, 5000);");
+        auto* pane = loadPage(&host, html);
+        pane->setGeometry(0, 0, 380, 420);
+        eval(pane, statTabsCompactScript(true, false, false));
+        QTest::qWait(2500);
+        QVERIFY(!eval(pane, "!!document.getElementById('fugue-compact-tabs')").toBool());
+        QTRY_VERIFY_WITH_TIMEOUT(eval(pane, "!!document.getElementById('fugue-compact-tabs')").toBool(), 10000);
+        delete pane;
+    }
+    // A Button inside a Tabs__tab (the scrolling strip) is one tab, not two.
+    void aButtonInsideATabIsListedOnce() {
+        QWidget host;
+        host.resize(380, 420);
+        host.show();
+        QString html = tguiPanelHtml();
+        html.replace("b.className='Button Button--color--transparent'+(n==='Status'?' Button--selected':''); b.textContent=n;",
+                     "b.className='Tabs__tab'; var i=document.createElement('div'); i.className='Button'; i.textContent=n; b.appendChild(i);");
+        html.replace("c.className='Button Button--color--transparent'+(c===b?' Button--selected':'');", "void 0;");
+        auto* pane = loadPage(&host, html);
+        pane->setGeometry(0, 0, 380, 420);
+        eval(pane, statTabsCompactScript(true, false, false));
+        QTRY_VERIFY_WITH_TIMEOUT(eval(pane, "!!document.getElementById('fugue-compact-tabs')").toBool(), 8000);
+        eval(pane, "document.querySelector('#fugue-compact-tabs button').click()");
+        QCOMPARE(eval(pane, "document.querySelectorAll('#fugue-compact-list div div').length").toInt(), 9);
         delete pane;
     }
     void aRememberedCollapseStartsCollapsed() {

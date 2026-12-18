@@ -43,7 +43,12 @@ function tabsOf(c) {
   var out = [];
   if (c.classList && c.classList.contains('StatTabBackground')) {  // the tgui panel's strip: Buttons (wrap) or Tabs (scroll)
     var all = c.querySelectorAll('.Tabs__tab, .Button');
-    for (var j = 0; j < all.length; j++) if (norm(all[j].textContent)) out.push(all[j]);
+    for (var j = 0; j < all.length; j++) {
+      if (!norm(all[j].textContent)) continue;
+      var up = all[j].parentElement && all[j].parentElement.closest('.Tabs__tab');  // a Button inside a Tabs__tab is the same tab
+      if (up && c.contains(up)) continue;
+      out.push(all[j]);
+    }
     return out;
   }
   if (hideEl && hideEl !== c && hideEl.contains(c) && c.children.length) {
@@ -227,9 +232,17 @@ function ensureStyle() {
   (document.head || document.documentElement).appendChild(panelStyle);
 }
 function markStack(c) {
-  var stack = c.closest('.Stack') || c.closest('.Flex');
-  var drag = stack && stack.nextElementSibling, chat = drag && drag.nextElementSibling;
-  if (!stack || !drag || !chat) return false;  // not the shape this expects: the strip is still folded, the stat part just cannot be hidden
+  // The strip's ancestor Stack/Flex followed by a drag handle (empty, thin) followed by the chat (holds the chat's own elements).
+  // Anything else: the layout is left alone (the strip is still folded, the stat part just cannot be hidden).
+  var stack = null, drag = null, chat = null;
+  for (var a = c.parentElement; a && a !== document.body; a = a.parentElement) {
+    if (!(a.classList.contains('Stack') || a.classList.contains('Flex'))) continue;
+    var d = a.nextElementSibling, ch = d && d.nextElementSibling;
+    if (!d || !ch) continue;
+    var thin = d.getBoundingClientRect().height <= 24 && !norm(d.textContent) && !d.querySelector('.Button, .Tabs__tab, input');
+    if (thin && ch.querySelector('[class*="Chat"]')) { stack = a; drag = d; chat = ch; break; }
+  }
+  if (!stack) return false;
   stack.setAttribute('data-fugue-stat', 'stack');
   drag.setAttribute('data-fugue-stat', 'drag');
   chat.setAttribute('data-fugue-stat', 'chat');
@@ -329,7 +342,10 @@ function start() {
   // Last probe. A page that is still not a recognised statbrowser is not going to become one: stop watching it.
   setTimeout(function () {
     apply();
-    if (!container && !recognised()) {
+    // A tgui chat panel mounts its Stat strip only after the first stat payload (slow servers take many seconds): keep the
+    // (debounced, cheap) observer on such a page; every other unrecognised page stops being watched.
+    var tguiPanel = !!document.getElementById('react-root') && !!document.querySelector('[class*="Chat"], .Pane');
+    if (!container && !recognised() && !tguiPanel) {
       docObserver.disconnect();
       try { console.log('[fugue-compact] page left alone: statcontent=' + !!document.getElementById('statcontent') + ' menu=' + !!document.getElementById('menu') + ' foreign=' + foreign()); } catch (x) {}
     }
