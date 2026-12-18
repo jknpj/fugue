@@ -124,6 +124,9 @@ signals:
     void pageCall(const QString& target, const QString& fn,
                   const QStringList& args);  // output(v, "win.ctl:fn") into a page's JS; target = "win.ctl"
     void browseClosed(const QString& name);
+    // The client is about to join another world (a link): every popup of the old world, even one no name is known
+    // for, closes before the new world's pages arrive (a redirect page must not outlive its link, token and all).
+    void worldJoining();
     void externalLink(const QString& url);  // link(url) to a web or mail address, for the desktop to open
     void worldAddress(const QString& host, quint16 port);  // a link() moved this window to another server address
     // The join a link started failed for good (no retry follows): the connection-error UI shows it. host:port, reason.

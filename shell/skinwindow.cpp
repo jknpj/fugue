@@ -131,7 +131,11 @@ public:
         sp_ = sp;
         top_ = top;
         setCursor(sp.vert ? Qt::SplitHCursor : Qt::SplitVCursor);
-        if (!dragging_) setGeometry(sp.rect.x0, sp.rect.y0 + top, sp.rect.dx(), sp.rect.dy());
+        // The 4 px bar is a mouse target; a finger needs more. On Android the widget is wider than the bar by kTouchPad
+        // on each side along the split axis (an invisible grab area); everything else treats the bar as before.
+        if (!dragging_)
+            setGeometry(sp.rect.x0 - (sp.vert ? kTouchPad : 0), sp.rect.y0 + top - (sp.vert ? 0 : kTouchPad),
+                        sp.rect.dx() + (sp.vert ? 2 * kTouchPad : 0), sp.rect.dy() + (sp.vert ? 0 : 2 * kTouchPad));
     }
 
 protected:
@@ -145,9 +149,9 @@ protected:
         if (!dragging_) return;
         int edge = edgeAt(e);
         if (sp_.vert)
-            move(std::clamp(edge, sp_.box.x0, std::max(sp_.box.x0, sp_.box.x1 - width())), y());
+            move(std::clamp(edge, sp_.box.x0, std::max(sp_.box.x0, sp_.box.x1 - sp_.rect.dx())) - kTouchPad, y());
         else
-            move(x(), std::clamp(edge, sp_.box.y0, std::max(sp_.box.y0, sp_.box.y1 - height())) + top_);
+            move(x(), std::clamp(edge, sp_.box.y0, std::max(sp_.box.y0, sp_.box.y1 - sp_.rect.dy())) + top_ - kTouchPad);
     }
     void mouseReleaseEvent(QMouseEvent* e) override {
         if (!dragging_ || e->button() != Qt::LeftButton) return QWidget::mouseReleaseEvent(e);
@@ -163,10 +167,16 @@ protected:
     }
     void paintEvent(QPaintEvent*) override {
         if (!dragging_) return;  // at rest the window background shows through the 4 px gap
-        QPainter(this).fillRect(rect(), palette().color(QPalette::Dark));
+        const QRect bar = sp_.vert ? rect().adjusted(kTouchPad, 0, -kTouchPad, 0) : rect().adjusted(0, kTouchPad, 0, -kTouchPad);
+        QPainter(this).fillRect(bar, palette().color(QPalette::Dark));
     }
 
 private:
+#ifdef Q_OS_ANDROID
+    static constexpr int kTouchPad = 14;
+#else
+    static constexpr int kTouchPad = 0;
+#endif
     // The pointer position on the split axis, in client coordinates.
     int edgeAt(QMouseEvent* e) const {
         QPoint p = mapToParent(e->position().toPoint());
@@ -1429,6 +1439,7 @@ void SkinWindow::showBrowse(const QString& name, const QString& params, const QS
     host_->open(name, params, html, skinRevision);
 }
 void SkinWindow::closeBrowse(const QString& name) { host_->close(name); }
+void SkinWindow::closeAllPopups() { host_->closeAllPopups(); }
 // output(file, control) loads the file into that browser control, never into a window of its own.
 void SkinWindow::showOutputFile(const QString& control, const QString& html) {
     if (declaresBrowser(control))

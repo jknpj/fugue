@@ -72,6 +72,9 @@ public:
 
     void open(const QString& name, const QString& params, const QString& html, quint64 skinRevision = ~quint64(0));
     void close(const QString& name);
+    // Every browse() popup (top-level window) closes, as for a player's close but without running its on-close: the
+    // old world's pages must not outlive a join to another world. Docked and hidden skin panes stay.
+    void closeAllPopups();
     void pageCall(const QString& window, const QString& fn, const QStringList& args);
     // The skin created or destroyed the BROWSER control `ctl` (in skin window `win`); the skin owns the pane.
     // byWindow: a browse() or output() naming the window `win` itself reaches this control too. Off for a control a

@@ -786,6 +786,7 @@ int clientMain(int argc, char** argv) {  // called by app/launcher.cpp's main() 
     QObject::connect(&prompts, &fugue::shell::PromptHost::argNone, &win, [&](quint32 id) { worker.postArgNone(id); });
     QObject::connect(&worker, &SessionWorker::browseHtml, &win, &fugue::shell::SkinWindow::showBrowse);
     QObject::connect(&worker, &SessionWorker::browseClosed, &win, &fugue::shell::SkinWindow::closeBrowse);
+    QObject::connect(&worker, &SessionWorker::worldJoining, &win, &fugue::shell::SkinWindow::closeAllPopups);
     QObject::connect(&worker, &SessionWorker::outputFile, &win, &fugue::shell::SkinWindow::showOutputFile);
     QObject::connect(&worker, &SessionWorker::pageCall, &win, &fugue::shell::SkinWindow::pageCall);
     QObject::connect(&worker, &SessionWorker::clientScript, &win, [&](const QString& script) {
@@ -820,6 +821,8 @@ int clientMain(int argc, char** argv) {  // called by app/launcher.cpp's main() 
     fugue::pager::RedirectQuitGuard redirectGuard;
     bool commandFromPage = false;
     fugue::pager::RedirectLimiter redirectLimiter;  // at most 5 followed world links a minute
+    std::string lastJoinKey;                        // the last followed link (address + params), for the repeat check
+    qint64 lastJoinAt = 0;
     QString lastPageSource;                          // the page that sent the world link / command being handled
     std::map<QString, quint64> pageGeneration;       // page (window) name -> the session generation its content came from
     QObject::connect(&win, &fugue::shell::SkinWindow::pageSource, &win, [&](const QString& page) { lastPageSource = page; });
@@ -882,6 +885,14 @@ int clientMain(int argc, char** argv) {  // called by app/launcher.cpp's main() 
             }
             std::fprintf(stderr, "[app] world redirect -> %s (params %s)\n", link->hostPort.c_str(),
                          link->params.empty() ? "none" : "redacted");
+            // The same link again right after it was followed (a page that fires it twice, or a leftover page of the old
+            // session that still runs): one join. A join in flight must not be cut by its own repeat.
+            const std::string joinKey = link->hostPort + "?" + link->params;
+            if (joinKey == lastJoinKey && redirectClock.elapsed() - lastJoinAt < 10000) {
+                std::fprintf(stderr, "[app] world link to %s repeated within 10 s: ignored (the join is under way)\n",
+                             link->hostPort.c_str());
+                return;
+            }
             if (!redirectLimiter.allow(redirectClock.elapsed())) {
                 std::fprintf(stderr, "[app] world link refused: more than %d followed in a minute\n", fugue::pager::RedirectLimiter::kMax);
                 win.appendChat(QStringList{"<font color=\"red\">Link not followed: too many world links in a minute.</font>"});
@@ -889,6 +900,8 @@ int clientMain(int argc, char** argv) {  // called by app/launcher.cpp's main() 
             }
             redirectGuard.worldLinkFollowed(redirectClock.elapsed(), lastPageSource.toStdString(),
                                             pageGeneration.count(lastPageSource) ? pageGeneration[lastPageSource] : 0);
+            lastJoinKey = joinKey;
+            lastJoinAt = redirectClock.elapsed();
             worker.requestWorldJoin(link->hostPort, link->params);
             return;
         }

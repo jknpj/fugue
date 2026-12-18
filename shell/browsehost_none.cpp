@@ -70,6 +70,8 @@ void BrowseHost::close(const QString& name) {
     pendingDocked_.remove(name);
 }
 
+void BrowseHost::closeAllPopups() { openHtml_.clear(); }
+
 void BrowseHost::pageCall(const QString& window, const QString& fn, const QStringList& args) {
     Q_UNUSED(args);
     const QString sig = window + ":" + fn;

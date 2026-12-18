@@ -586,6 +586,24 @@ void BrowseHost::wire(BrowserPane* p) {
 #else
     // Android native WebView find bar is deferred (a Qt overlay would sit behind the native view).
     p->findAllowed = [] { return false; };
+#ifdef Q_OS_ANDROID
+    // A page of ours that the origin no longer has (its file was removed, or never came) would leave Android's bare
+    // "Webpage not available" page on screen: a popup closes, a docked pane goes blank.
+    QPointer<BrowseHost> host(this);
+    QPointer<BrowserPane> pane(p);
+    p->mainFrameFailed = [host, pane](int code, const QString& url) {
+        if (!host || !pane) return;
+        for (auto it = host->slots_.constBegin(); it != host->slots_.constEnd(); ++it) {
+            if (it->pane != pane.data() || it->hidden) continue;
+            const QString name = it.key();
+            LOGB("page of \"%s\" failed to load (code %d, %s): %s\n", name.toUtf8().constData(), code,
+                 logSafeUrl(url).left(120).toUtf8().constData(), it->popup ? "popup closed" : "pane blanked");
+            if (it->popup) host->close(name);
+            else pane->setUrl(QUrl("about:blank"));
+            return;
+        }
+    };
+#endif
 #endif
     connect(p, &BrowserPane::byondLink, this, [this, p](const QUrl& u) {
         // The JS from handleCall (a winget answer) goes back to the asking page: a navigation has no response body.
@@ -954,6 +972,14 @@ void BrowseHost::close(const QString& name) {
         LOGB("close(\"%s\"): docked control cleared\n", name.toUtf8().constData());
     }
     slots_.erase(it);
+}
+
+void BrowseHost::closeAllPopups() {
+    QStringList names;
+    for (auto it = slots_.constBegin(); it != slots_.constEnd(); ++it)
+        if (it->popup && !it->hidden) names << it.key();
+    for (const QString& n : names) close(n);
+    if (!names.isEmpty()) LOGB("world join: %d popup(s) closed\n", int(names.size()));
 }
 
 BrowserPane* BrowseHost::paneFor(const QString& window) const {

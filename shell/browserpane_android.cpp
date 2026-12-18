@@ -646,6 +646,7 @@ void BrowserPane::nativeReceivedError(int code, const QString& description, cons
                    .arg(code)
                    .arg(description.left(160))
                    .arg(safeUrl(QUrl(url, QUrl::TolerantMode))));
+    if (mainFrameFailed) mainFrameFailed(code, url);
 }
 
 void BrowserPane::nativeReceivedTitle(const QString& title) {

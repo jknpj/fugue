@@ -105,6 +105,7 @@ public:
     void showBrowse(const QString& name, const QString& params, const QString& html,
                     quint64 skinRevision = ~quint64(0));
     void closeBrowse(const QString& name);
+    void closeAllPopups();  // a join to another world: the old world's browse() windows all close
     void showOutputFile(const QString& control, const QString& html);
     void pageCall(const QString& window, const QString& fn, const QStringList& args);  // output(v, "win.ctl:fn")
     // Local .output currently supports browser function calls, not OUTPUT text/replacement forms.

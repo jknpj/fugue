@@ -165,6 +165,10 @@ void SessionWorker::run() {
         linkParams_.clear();
         std::fprintf(stderr, "[session] world redirect -> %s:%u (params %s)\n", host.c_str(), unsigned(port),
                      cfg_.connectParams.empty() ? "none" : "redacted");
+        // Whatever world it is (the same address too: a redirect page's token join), the old world's popups go.
+        for (const std::string& n : openPopups_) emit browseClosed(QString::fromStdString(n));
+        openPopups_.clear();
+        emit worldJoining();
         if (host != cfg_.host || port != cfg_.port) {
             cfg_.host = host;
             cfg_.port = port;
@@ -186,6 +190,12 @@ void SessionWorker::run() {
         if (!sameConnection) s = std::make_unique<net::Session>(cfg_, log);
         const auto started = std::chrono::steady_clock::now();
         net::SessionEnding e = runSession(*s, first, sameConnection);
+        {  // why the loop ended, for session.log: "closed by the client" alone does not say whether a link, a click or a stop did it
+            std::lock_guard<std::mutex> g(joinMu_);
+            std::fprintf(stderr, "[session] ending (%s): %s%s%s\n", e.loggedIn ? "was in-game" : "never in-game",
+                         stop_ ? "stop " : "", reconnect_ ? (!joinTarget_.empty() || !linkTarget_.empty() ? "join-link " : "reconnect ") : "",
+                         s->stats().serverClosed ? "server-closed" : (s->stats().rebootRequested ? "reboot" : ""));
+        }
         if (takeJoin()) reconnect_ = true;
 
         if (live_)

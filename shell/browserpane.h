@@ -192,6 +192,9 @@ public:
     QString name;
 
     std::function<bool()> findAllowed;
+    // Android: the WebView's main frame failed to load (the page's file is gone from the origin, an HTTP error with no
+    // body): called after logging, so the host can close the popup instead of leaving the system error page.
+    std::function<void(int code, const QString& url)> mainFrameFailed;
     void openFind();
     void closeFind();
     void findNext(bool backward);
