@@ -539,6 +539,7 @@ uint64_t SpriteRenderer::prepare(QRhiResourceUpdateBatch* updates, const MapSpri
         // Runs of ordinary sprites usually share identity color even when their
         // textures differ. Avoid a 20-float tree search for every such item.
         const std::array<float, 64>* params = item.params ? item.params.get() : &noParams;
+        auto addedUniform = colors.end();
         if (lastUniform == UINT32_MAX || lastColor != sprite.color || lastOptions != options || lastEffect != effect ||
             *lastParams != *params) {
             auto [color, inserted] =
@@ -549,6 +550,7 @@ uint64_t SpriteRenderer::prepare(QRhiResourceUpdateBatch* updates, const MapSpri
             lastEffect = effect;
             lastParams = params;
             if (inserted) {
+                addedUniform = color;
                 uniforms.resize(++drawCount * d.stride, 0);
                 std::memcpy(uniforms.data() + lastUniform, sprite.color.data(), 80);
                 std::memcpy(uniforms.data() + lastUniform + 80, options.data(), 16);
@@ -587,6 +589,14 @@ uint64_t SpriteRenderer::prepare(QRhiResourceUpdateBatch* updates, const MapSpri
                                                                    : 0;
         auto* descriptor = offscreen == 2 ? d.byteCapturePass.get() : offscreen ? d.offscreenPass.get() : d.finalPass;
         if (!d.pipeline(offscreen, blend, descriptor)) {
+            // Roll back this sprite's vertices and uniform slot: the rest of the draw order must not see them.
+            vertices.resize(first);
+            if (addedUniform != colors.end()) {
+                colors.erase(addedUniform);
+                --drawCount;
+                uniforms.resize(size_t(drawCount) * d.stride);
+                lastUniform = UINT32_MAX;
+            }
             ++d.stats.pipelineFailures;
             d.stats.lastAbort = QStringLiteral("pipeline blend=%1 plane=%2 kind=%3").arg(blend).arg(sprite.plane).arg(int(sprite.kind));
             return false;

@@ -203,7 +203,9 @@ private slots:
         QCOMPARE(gpu.reference.takeStats().spritesSkipped, uint64_t(2));
         QCOMPARE(again.pixelColor(20, 8), QColor(Qt::green));
         QCOMPARE(again.pixelColor(28, 4), QColor(Qt::yellow));
-    }    void stockParityReplay_data() {
+    }
+
+    void stockParityReplay_data() {
         QTest::addColumn<QString>("set");
         for (const auto& set : stockSets_) QTest::newRow(qPrintable(set)) << set;
     }
