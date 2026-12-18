@@ -2,6 +2,7 @@
 #include <QApplication>
 #include <QCursor>
 #include <QFontMetrics>
+#include <QHBoxLayout>
 #include <QHeaderView>
 #include <QTimer>
 #include <QPainter>
@@ -67,11 +68,28 @@ StatPanelWidget::StatPanelWidget(QWidget* parent) : QWidget(parent) {
     tabButton_->setObjectName("statTabDropdown");
     tabButton_->setFocusPolicy(Qt::NoFocus);
     tabButton_->setMinimumHeight(CompactListPopup::rowHeight(font()));
+    // A long tab name must not widen the pane past its slot in the skin: the button takes what the row leaves.
+    tabButton_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+    tabButton_->setMinimumWidth(0);
     tabButton_->setStyleSheet("text-align:left;padding-left:12px;padding-right:12px;");
     tabButton_->hide();
     connect(tabButton_, &QPushButton::clicked, this, [this] { openTabList(); });
+    statusToggle_ = new QPushButton(QStringLiteral("\u25B4"), this);  // U+25B4: collapse the pane
+    statusToggle_->setObjectName("statusToggle");
+    statusToggle_->setFocusPolicy(Qt::NoFocus);
+    statusToggle_->setToolTip(QStringLiteral("Hide status"));
+    statusToggle_->setAccessibleName(QStringLiteral("Hide status"));
+    statusToggle_->setFixedWidth(CompactListPopup::rowHeight(font()));
+    statusToggle_->setMinimumHeight(CompactListPopup::rowHeight(font()));
+    statusToggle_->hide();
+    connect(statusToggle_, &QPushButton::clicked, this, &StatPanelWidget::statusToggleRequested);
+    auto* strip = new QHBoxLayout;
+    strip->setContentsMargins(0, 0, 0, 0);
+    strip->setSpacing(4);
+    strip->addWidget(tabButton_, 1);
+    strip->addWidget(statusToggle_);
     l->addWidget(tabs_);
-    l->addWidget(tabButton_);
+    l->addLayout(strip);
     l->addWidget(table_, 1);
     // QTabBar moves its own selection on a click, but the model decides which tab is selected. A change the model did
     // not make becomes a request to the server, and is undone until the model's `selected` says otherwise.
@@ -242,7 +260,12 @@ void StatPanelWidget::setCompact(bool on) {
     compact_ = on;
     tabs_->setVisible(!on);
     tabButton_->setVisible(on);
+    statusToggle_->setVisible(on && toggleOffered_);
     updateTabButton();
+}
+void StatPanelWidget::setStatusToggleVisible(bool offered) {
+    toggleOffered_ = offered;
+    statusToggle_->setVisible(compact_ && offered);
 }
 void StatPanelWidget::updateTabButton() {
     const bool has = view_.selected >= 0 && view_.selected < view_.tabs.size();

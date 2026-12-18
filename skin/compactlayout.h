@@ -16,7 +16,7 @@ namespace fugue::skin {
 // A skin's row of BUTTONs (tg's Changelog / Rules / Wiki / Forum / Github / Report Issue across the top) is folded into
 // one menu button that lists them. The rule, in full:
 //   * a candidate is a BUTTON of the main window (not a floating one) that is visible, enabled, a plain push button
-//     (no pushbox / checkbox), has text and a command, and is at most kRowMaxH px tall and kButtonMaxW wide;
+//     (button-type empty or pushbutton: a group or a saved is-checked does not matter), has text and a command, and is at most kRowMaxH px tall and kButtonMaxW wide;
 //   * buttons are one row when they are in the same window, their vertical extents overlap by at least half of the
 //     shorter one, and each one starts at or after the end of the one before it, at most kRowGap px away;
 //   * a row is folded only when it has kFoldMin (3) or more buttons, and no INPUT control of the same window shares

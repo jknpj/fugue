@@ -46,6 +46,7 @@ class QLineEdit;
 class QAction;
 class QMenuBar;
 class QToolButton;
+class QPushButton;
 class QLabel;
 
 namespace fugue::shell {
@@ -153,6 +154,9 @@ public:
     void refreshCompact();
     // Collapses the status pane so the chat has the whole side, or restores it; remembered across sessions.
     void toggleStatusPane();
+    bool statusCollapsedNow() const { return statusApplied_; }
+    bool statusToggleAvailable() const { return compact_ && statusKnown_; }
+    QPushButton* statusShowButton() const { return statusShow_; }
     QWidget* compactMenuButton(const QString& firstButtonKey) const;
     // The system-menu button in the menu bar's top-left corner (nullptr until the skin has a menu bar).
     QToolButton* systemMenuButton() const { return sysBtn_; }
@@ -246,6 +250,7 @@ private:
     struct FoldedRow {
         QWidget* button = nullptr;           // the menu button standing for the row
         std::vector<std::string> members;    // the folded buttons' "window.name" keys, left to right
+        QStringList labels, commands;        // their texts and commands, in the same order
     };
     std::map<std::string, FoldedRow> folds_;  // by the first member's key
     std::set<std::string> folded_;            // every folded button's key
@@ -254,7 +259,11 @@ private:
     void applyCompactToPages();
     skin::Splitter statusSplit_;
     std::string statusPath_;
-    bool statusFirst_ = true, statusKnown_ = false, statusApplied_ = false;
+    bool statusFirst_ = true, statusKnown_ = false, statusApplied_ = false, statusPending_ = false;
+    QPushButton* statusShow_ = nullptr;  // the small button that brings a collapsed status pane back
+    void placeStatusShowButton();
+    void applyStatusOfferToPages();
+    bool statusOfferedToPages_ = false;
     QWidget* map_ = nullptr;
     QSize mapViewSize_{0, 0};
     std::shared_ptr<MapMetrics> mapMetrics_ = std::make_shared<MapMetrics>();

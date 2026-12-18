@@ -71,6 +71,9 @@ void setSetting(Setting v) {
 }
 std::atomic<bool> g_pages{false};
 bool pagesActive() { return g_pages.load(); }
+std::atomic<bool> g_statusOffered{false};
+bool pagesStatusOffered() { return g_statusOffered.load(); }
+void setPagesStatusOffered(bool on) { g_statusOffered.store(on); }
 void setPagesActive(bool on) { g_pages.store(on); }
 bool active(QSizeF usable) { return decide(available(), forcedFromEnv(), setting(), usable); }
 

@@ -33,6 +33,9 @@ void setSetting(Setting s);
 // Whether pages (the stat browser script) are told compact is on: set by the window, read when a page is served.
 bool pagesActive();
 void setPagesActive(bool on);
+// Whether pages are offered the status-pane toggle (the window found a status/chat split): read when a page is served.
+bool pagesStatusOffered();
+void setPagesStatusOffered(bool on);
 bool active(QSizeF usableDp);  // decide() with this build's availability, FUGUE_COMPACT and the saved setting
 
 // The status pane collapsed so the chat takes the whole side, and the split to restore it to (percent of the status

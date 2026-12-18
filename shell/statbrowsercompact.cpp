@@ -6,7 +6,7 @@ namespace {
 // "%ON%" is replaced. No raw-string delimiter clash: the script never contains )JS".
 const char* kScript = R"JS((function () {
 if (window.top !== window || window.__fugueCompactTabs) return;
-var ON = %ON%, container = null, bar = null, label = null, overlay = null, observer = null, scheduled = false;
+var ON = %ON%, STAT = %STAT%, toggle = null, container = null, bar = null, label = null, overlay = null, observer = null, scheduled = false;
 var SHORT = 32, MINTABS = 3;
 function norm(s) { return String(s == null ? '' : s).replace(/\s+/g, ' ').trim(); }
 function shown(el) {
@@ -82,13 +82,24 @@ function detect() {
 function buildBar() {
   var b = document.createElement('div');
   b.id = 'fugue-compact-tabs';
-  b.style.cssText = 'position:sticky;top:0;z-index:2147483000;display:block;box-sizing:border-box;padding:2px;';
+  b.style.cssText = 'position:sticky;top:0;z-index:2147483000;display:flex;box-sizing:border-box;padding:2px;gap:4px;';
   var btn = document.createElement('button');
   btn.type = 'button';
-  btn.style.cssText = 'display:block;width:100%;min-height:44px;box-sizing:border-box;margin:0;padding:6px 12px;text-align:left;font:inherit;font-size:16px;color:inherit;background:rgba(128,128,128,.28);border:1px solid rgba(128,128,128,.6);border-radius:6px;';
+  btn.style.cssText = 'display:block;flex:1 1 auto;min-width:0;min-height:44px;box-sizing:border-box;margin:0;padding:6px 12px;text-align:left;font:inherit;font-size:16px;color:inherit;background:rgba(128,128,128,.28);border:1px solid rgba(128,128,128,.6);border-radius:6px;';
   btn.addEventListener('click', function (e) { e.preventDefault(); openList(); });
   b.appendChild(btn);
   label = btn;
+  // Hide the status pane: the host collapses it and offers its own button to bring it back.
+  var t = document.createElement('button');
+  t.type = 'button';
+  t.id = 'fugue-compact-status-toggle';
+  t.setAttribute('aria-label', 'Hide status');
+  t.title = 'Hide status';
+  t.textContent = '\u25B4';
+  t.style.cssText = 'display:' + (STAT ? 'block' : 'none') + ';flex:0 0 44px;min-height:44px;box-sizing:border-box;margin:0;padding:0;font:inherit;font-size:16px;color:inherit;background:rgba(128,128,128,.28);border:1px solid rgba(128,128,128,.6);border-radius:6px;';
+  t.addEventListener('click', function (e) { e.preventDefault(); try { window.cef_to_byond('byond://__fugue_compact?op=toggle-status'); } catch (x) {} });
+  b.appendChild(t);
+  toggle = t;
   return b;
 }
 function current() {
@@ -100,7 +111,7 @@ function refreshLabel() {
   if (!container || !label) return;
   var cur = current(), tabs = tabsOf(container);
   var text = cur ? norm(cur.textContent) : (tabs.length ? norm(tabs[0].textContent) : '');
-  label.textContent = text + '  ▾';
+  label.textContent = text + '  \u25BE';
 }
 function closeList() { if (overlay && overlay.parentNode) overlay.parentNode.removeChild(overlay); overlay = null; }
 function openList() {
@@ -141,7 +152,7 @@ function uninstall() {
     }
   }
   if (bar && bar.parentNode) bar.parentNode.removeChild(bar);
-  bar = null; label = null; container = null;
+  bar = null; label = null; toggle = null; container = null;
   if (observer) { observer.disconnect(); observer = null; }
 }
 function install() {
@@ -168,7 +179,8 @@ function apply() {
 }
 function schedule() { if (scheduled) return; scheduled = true; setTimeout(apply, 60); }
 window.__fugueCompactTabs = function (on) { ON = !!on; schedule(); };
-window.__fugueCompactTabsState = function () { return { on: ON, installed: !!container, label: label ? label.textContent : '' }; };
+window.__fugueCompactStatus = function (offered) { STAT = !!offered; if (toggle) toggle.style.display = STAT ? 'block' : 'none'; };
+window.__fugueCompactTabsState = function () { return { on: ON, installed: !!container, label: label ? label.textContent : '', toggle: !!toggle && toggle.style.display !== 'none' }; };
 // Tabs are often created after load: watch the document until a strip shows up, then the strip itself.
 function start() {
   apply();
@@ -180,9 +192,11 @@ if (document.readyState === 'loading') document.addEventListener('DOMContentLoad
 })();)JS";
 }  // namespace
 
-QString statTabsCompactScript(bool initiallyOn) {
+QString statTabsCompactScript(bool initiallyOn, bool statusOffered) {
     if (!compact::available()) return {};
-    return QString::fromLatin1(kScript).replace(QStringLiteral("%ON%"), initiallyOn ? QStringLiteral("true") : QStringLiteral("false"));
+    return QString::fromLatin1(kScript)
+        .replace(QStringLiteral("%ON%"), initiallyOn ? QStringLiteral("true") : QStringLiteral("false"))
+        .replace(QStringLiteral("%STAT%"), statusOffered ? QStringLiteral("true") : QStringLiteral("false"));
 }
 
 }  // namespace fugue::shell

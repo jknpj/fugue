@@ -12,6 +12,9 @@
 #include "shell/browserpane.h"
 #include "shell/compactmode.h"
 #include "shell/compactpopup.h"
+#include <QPainter>
+#include <QPixmap>
+
 #include "shell/skinwindow.h"
 #include "shell/statbrowsercompact.h"
 #include "shell/statpanelwidget.h"
@@ -278,6 +281,45 @@ window.removeTab=function(name){ var e=document.getElementById(name); if(e) menu
         QVERIFY(eval(pane, "getComputedStyle(document.getElementById('menu')).display").toString() != "none");
         delete pane;
     }
+    // The status toggle beside the dropdown: shown only when the host offers it, and it asks the host through the page bridge.
+    void statbrowserStatusToggleAsksTheHost() {
+        QWidget host;
+        host.resize(380, 320);
+        host.show();
+        auto* pane = loadPage(&host, statbrowserHtml());
+        eval(pane, "window.posted=[]; window.cef_to_byond=function(u){window.posted.push(u)}");
+        eval(pane, statTabsCompactScript(true, false));  // the window found no status split: no toggle
+        QTRY_VERIFY_WITH_TIMEOUT(eval(pane, "!!document.getElementById('fugue-compact-tabs')").toBool(), 8000);
+        QCOMPARE(eval(pane, "getComputedStyle(document.getElementById('fugue-compact-status-toggle')).display").toString(), QString("none"));
+        eval(pane, "window.__fugueCompactStatus(true)");  // found one
+        QCOMPARE(eval(pane, "getComputedStyle(document.getElementById('fugue-compact-status-toggle')).display").toString(), QString("block"));
+        eval(pane, "document.getElementById('fugue-compact-status-toggle').click()");
+        QCOMPARE(eval(pane, "window.posted.join('|')").toString(), QString("byond://__fugue_compact?op=toggle-status"));
+        eval(pane, "window.__fugueCompactStatus(false)");
+        QCOMPARE(eval(pane, "getComputedStyle(document.getElementById('fugue-compact-status-toggle')).display").toString(), QString("none"));
+        delete pane;
+    }
+    // A statbrowser shaped like NSV13's (synthetic markup, the tab names from its client): links in one strip, one active.
+    void aNineTabStatbrowserIsDetected() {
+        QWidget host;
+        host.resize(380, 320);
+        host.show();
+        auto* pane = loadPage(&host, R"(<html><body style="margin:0"><div id="menu" class="menu"></div><div id="statcontent"></div>
+<script>
+var names=['Status','Faction','Admin','Ghost','IC','Mentor','Object','OOC','Preferences']; window.picked=[];
+function tab_change(n){ window.picked.push(n); var as=document.querySelectorAll('#menu a'); for(var i=0;i<as.length;i++) as[i].className='button'+(as[i].id===n?' active':''); }
+names.forEach(function(n){ var a=document.createElement('a'); a.href='#'; a.id=n; a.textContent=n; a.className='button';
+  a.addEventListener('click',function(e){ e.preventDefault(); tab_change(n); }); document.getElementById('menu').appendChild(a); });
+tab_change('Status');
+</script></body></html>)");
+        eval(pane, statTabsCompactScript(true));
+        QTRY_VERIFY_WITH_TIMEOUT(eval(pane, "!!document.getElementById('fugue-compact-tabs')").toBool(), 8000);
+        eval(pane, "document.querySelector('#fugue-compact-tabs button').click()");
+        QCOMPARE(eval(pane, "document.querySelectorAll('#fugue-compact-list div div').length").toInt(), 9);
+        eval(pane, "Array.from(document.querySelectorAll('#fugue-compact-list div div')).find(function(r){return r.textContent==='Preferences'}).click()");
+        QTRY_COMPARE_WITH_TIMEOUT(eval(pane, "window.picked[window.picked.length-1]").toString(), QString("Preferences"), 4000);
+        delete pane;
+    }
     void aPageWithNoTabStripIsLeftAlone() {
         QWidget host;
         host.resize(380, 320);
@@ -344,6 +386,8 @@ window "linkpane"
         size = 90x28
         text = "Rules"
         command = "rules"
+        group = "rpanemode"
+        saved-params = "is-checked"
     elem "b2"
         type = BUTTON
         pos = 92,0
@@ -410,8 +454,9 @@ window "chatpane"
         auto* popup = w.findChild<QWidget*>("compactPopup");
         QVERIFY(popup);
         auto* list = popup->findChild<QListWidget*>();
-        QCOMPARE(list->count(), 4);
+        QCOMPARE(list->count(), 5);  // the four buttons and the status entry
         QCOMPARE(list->item(2)->text(), QString("Forum"));
+        QCOMPARE(list->item(4)->text(), QString("Hide status"));
         QTest::mouseClick(list->viewport(), Qt::LeftButton, {}, list->visualItemRect(list->item(2)).center());
         QCOMPARE(commands.count(), 1);
         QCOMPARE(commands.first().first().toString(), QString("forum"));  // the button's own command ran
@@ -419,14 +464,42 @@ window "chatpane"
         std::string split;
         QVERIFY(w.live()->winget("main.split", "splitter", split));
         QCOMPARE(split, std::string("50"));
-        w.toggleStatusPane();
+        QVERIFY(w.statusToggleAvailable());
+        QVERIFY(!w.statusShowButton() || !w.statusShowButton()->isVisible());
+        // the menu's own entry collapses it (the divider itself is untouched: it only drags, as before)
+        menu->click();
+        popup = w.findChild<QWidget*>("compactPopup");
+        QVERIFY(popup);
+        list = popup->findChild<QListWidget*>();
+        QTest::mouseClick(list->viewport(), Qt::LeftButton, {}, list->visualItemRect(list->item(4)).center());
         QVERIFY(w.live()->winget("main.split", "splitter", split));
         QCOMPARE(split, std::string("0"));  // the status pane is the first side
         QVERIFY(compact::statusCollapsed());
-        w.toggleStatusPane();
+        QVERIFY(w.statusCollapsedNow());
+        QVERIFY(w.statusShowButton() && w.statusShowButton()->isVisible());  // the way back
+        // the menu now offers to show it (the closed popup is gone once its deferred delete has run)
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        menu->click();
+        popup = w.findChild<QWidget*>("compactPopup");
+        list = popup->findChild<QListWidget*>();
+        QCOMPARE(list->item(4)->text(), QString("Show status"));
+        popup->close();
+        w.statusShowButton()->click();
         QVERIFY(w.live()->winget("main.split", "splitter", split));
         QCOMPARE(split, std::string("50"));
         QVERIFY(!compact::statusCollapsed());
+        QVERIFY(!w.statusShowButton()->isVisible());
+        // the toggle beside the tab dropdown of the native panel
+        auto* infoPanel = w.findChild<StatPanelWidget*>();
+        QVERIFY(infoPanel);
+        QVERIFY(infoPanel->statusToggleButton()->isVisibleTo(&w));
+        infoPanel->statusToggleButton()->click();
+        QVERIFY(w.live()->winget("main.split", "splitter", split));
+        QCOMPARE(split, std::string("0"));
+        QVERIFY(w.statusShowButton()->isVisible());
+        w.toggleStatusPane();
+        QVERIFY(w.live()->winget("main.split", "splitter", split));
+        QCOMPARE(split, std::string("50"));
         // a session that ended collapsed starts collapsed
         compact::setStatusCollapsed(true);
         SkinWindow second;
@@ -446,6 +519,57 @@ window "chatpane"
         QVERIFY(!second.compactMenuButton("linkpane.b1"));
         QTRY_VERIFY_WITH_TIMEOUT(second.live()->winget("main.split", "splitter", split) && split == "50", 4000);
         qputenv("FUGUE_COMPACT", "1");
+        compact::init(QString());
+    }
+
+    // Writes the four documentation screenshots when FUGUE_SHOT_DIR is set (synthetic skin and data only).
+    void screenshots() {
+        const QString dir = qEnvironmentVariable("FUGUE_SHOT_DIR");
+        if (dir.isEmpty()) QSKIP("FUGUE_SHOT_DIR not set");
+        QDir().mkpath(dir);
+        QTemporaryDir tmp;
+        compact::init(tmp.filePath("settings.ini"));
+        SkinWindow w;
+        w.resize(834, 375);
+        w.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&w));
+        QVERIFY(w.loadSkin(windowSkin()).isEmpty());
+        w.syncFromLive();
+        auto* panel = w.findChild<StatPanelWidget*>();
+        QVERIFY(panel);
+        StatView v;
+        v.tabs = QStringList{"Status", "Faction", "Admin", "Ghost", "IC", "Mentor", "Object", "OOC", "Preferences"};
+        v.selected = 0;
+        panel->setView(v);
+        QTest::qWait(300);
+        auto shot = [&](const QString& name, QWidget* popup) {
+            QPixmap pm = w.grab();
+            if (popup) {
+                QPainter p(&pm);
+                p.drawPixmap(w.mapFromGlobal(popup->mapToGlobal(QPoint(0, 0))), popup->grab());
+            }
+            QVERIFY(pm.save(QDir(dir).filePath(name)));
+        };
+        shot("1-dropdown-closed.png", nullptr);
+        panel->tabButton()->click();
+        QTest::qWait(200);
+        auto* popup = w.window()->findChild<QWidget*>("compactPopup");
+        QVERIFY(popup);
+        shot("2-dropdown-open.png", popup);
+        popup->close();
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        auto* menu = qobject_cast<QPushButton*>(w.compactMenuButton("linkpane.b1"));
+        QVERIFY(menu);
+        menu->click();
+        QTest::qWait(200);
+        popup = w.window()->findChild<QWidget*>("compactPopup");
+        QVERIFY(popup);
+        shot("3-menu-open.png", popup);
+        popup->close();
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+        w.toggleStatusPane();
+        QTest::qWait(300);
+        shot("4-status-collapsed.png", nullptr);
         compact::init(QString());
     }
 };

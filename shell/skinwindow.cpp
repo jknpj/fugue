@@ -30,7 +30,6 @@
 #include <QPainter>
 #include <QPixmap>
 #include <QPushButton>
-#include <QElapsedTimer>
 #include <QMoveEvent>
 #include <QResizeEvent>
 #include <QShowEvent>
@@ -143,25 +142,8 @@ public:
     }
 
 protected:
-public:
-    // The status/chat divider of the compact skin: a tap (no drag) toggles the status pane, and the grip shows a chevron.
-    void setStatusToggle(std::function<void()> tap, bool statusFirst, bool collapsed) {
-        tap_ = std::move(tap);
-        statusFirst_ = statusFirst;
-        collapsed_ = collapsed;
-        update();
-    }
-    void clearStatusToggle() {
-        if (!tap_) return;
-        tap_ = nullptr;
-        update();
-    }
-
-protected:
     void mousePressEvent(QMouseEvent* e) override {
         if (e->button() != Qt::LeftButton) return QWidget::mousePressEvent(e);
-        pressAt_ = e->position().toPoint();
-        pressTime_.start();
         dragging_ = true;
         raise();
         update();
@@ -178,11 +160,6 @@ protected:
         if (!dragging_ || e->button() != Qt::LeftButton) return QWidget::mouseReleaseEvent(e);
         dragging_ = false;
         update();
-        if (tap_ && (e->position().toPoint() - pressAt_).manhattanLength() < 10 && pressTime_.elapsed() < 600) {
-            place(sp_, top_);  // a tap, not a drag: back to rest, then toggle
-            tap_();
-            return;
-        }
         int bar = sp_.vert ? sp_.rect.dx() : sp_.rect.dy();
         int avail = (sp_.vert ? sp_.box.dx() : sp_.box.dy()) - bar;
         if (avail <= 0) return;
@@ -192,28 +169,9 @@ protected:
         if (drop_) drop_(path_, pct);  // the relayout re-places this widget
     }
     void paintEvent(QPaintEvent*) override {
-        // At rest the window background shows through the 4 px gap. The compact skin's status/chat divider shows a chevron.
-        if (!dragging_ && !tap_) return;
+        if (!dragging_) return;  // at rest the window background shows through the 4 px gap
         const QRect bar = sp_.vert ? rect().adjusted(kTouchPad, 0, -kTouchPad, 0) : rect().adjusted(0, kTouchPad, 0, -kTouchPad);
-        QPainter p(this);
-        if (dragging_) {
-            p.fillRect(bar, palette().color(QPalette::Dark));
-            return;
-        }
-        const QPoint c = bar.center();
-        const bool towardFirst = statusFirst_ != collapsed_;  // collapsing moves the bar toward the status side
-        const int h = 5, w = 9;
-        QPolygon tri;
-        if (sp_.vert)
-            tri << QPoint(c.x() + (towardFirst ? -h / 2 : h / 2), c.y() - w) << QPoint(c.x() + (towardFirst ? -h / 2 : h / 2), c.y() + w)
-                << QPoint(c.x() + (towardFirst ? -h - h / 2 : h + h / 2), c.y());
-        else
-            tri << QPoint(c.x() - w, c.y() + (towardFirst ? -h / 2 : h / 2)) << QPoint(c.x() + w, c.y() + (towardFirst ? -h / 2 : h / 2))
-                << QPoint(c.x(), c.y() + (towardFirst ? -h - h / 2 : h + h / 2));
-        p.setRenderHint(QPainter::Antialiasing);
-        p.setBrush(palette().color(QPalette::ButtonText));
-        p.setPen(Qt::NoPen);
-        p.drawPolygon(tri);
+        QPainter(this).fillRect(bar, palette().color(QPalette::Dark));
     }
 
 private:
@@ -227,10 +185,6 @@ private:
         QPoint p = mapToParent(e->position().toPoint());
         return sp_.vert ? p.x() : p.y() - top_;
     }
-    std::function<void()> tap_;
-    bool statusFirst_ = true, collapsed_ = false;
-    QPoint pressAt_;
-    QElapsedTimer pressTime_;
     std::string path_;
     Drop drop_;
     skin::Splitter sp_;
@@ -291,6 +245,9 @@ SkinWindow::SkinWindow(QWidget* parent) : QWidget(parent), live_(std::make_share
     host_->setHiddenWindowPredicate([this](const QString& n) { return hiddenWindowBrowser(n); });
     host_->setChatBacklog([this] { return chat_; });
     connect(host_, &BrowseHost::byondLink, this, &SkinWindow::byondLink);
+    connect(host_, &BrowseHost::compactCommand, this, [this](const QString& op) {
+        if (op == QLatin1String("toggle-status")) toggleStatusPane();
+    });
     connect(host_, &BrowseHost::worldLink, this, &SkinWindow::worldLink);
     connect(host_, &BrowseHost::pageSource, this, &SkinWindow::pageSource);
     // A page's winset command=... runs as if typed; pageCommand (emitted first, same thread) tells the app it was a page's.
@@ -373,7 +330,8 @@ void SkinWindow::clearWidgets() {
     for (auto& [k, h] : handles_) delete h;
     handles_.clear();
     unfoldButtons();
-    statusApplied_ = statusKnown_ = false;  // a new skin lays its split out afresh
+    statusApplied_ = statusKnown_ = statusPending_ = false;  // a new skin lays its split out afresh
+    if (statusShow_) statusShow_->hide();
     widgets_.clear();
     types_.clear();
     outputs_.clear();
@@ -588,6 +546,7 @@ QWidget* SkinWindow::makeWidget(const skin::Control& c) {
         infos_.append(sp);
         sp->setView(statView_);
         connect(sp, &StatPanelWidget::tabRequested, this, &SkinWindow::statTabRequested);
+        connect(sp, &StatPanelWidget::statusToggleRequested, this, &SkinWindow::toggleStatusPane);
         connect(sp, &StatPanelWidget::rowClicked, this, &SkinWindow::statRowClicked);
         connect(sp, &StatPanelWidget::verbClicked, this, &SkinWindow::statVerbClicked);
         connect(sp, &StatPanelWidget::rowHovered, this, &SkinWindow::statRowHovered);
@@ -974,30 +933,30 @@ void SkinWindow::apply(const skin::SkinSnapshot& s) {
     }
     for (auto& [path, h] : handles_)
         if (!dividers.count(path)) h->hide();
-    // Compact skin: the divider between the status pane and the chat toggles the status pane on a tap.
-    statusKnown_ = false;
+    // Compact skin: which divider separates the status pane from the chat (the toggle button and the menu entry act on it).
+    // A collapsed pane has no rect, so the split found while it was shown stays known until the skin is replaced.
+    bool statusSeen = false;
     if (compact_) {
         std::vector<skin::PaneControl> panes;
         for (const skin::Control& c : s.tree.controls) panes.push_back({c.rect, c.type, c.name, c.top});
         const skin::StatusSplit found = skin::statusSplitter(s.tree.splitters, panes);
         if (found.found) {
-            statusKnown_ = true;
+            statusSeen = statusKnown_ = true;
             statusPath_ = found.path;
             statusFirst_ = found.firstIsStatus;
             for (const skin::Splitter& sp : s.tree.splitters)
                 if (sp.path == found.path) statusSplit_ = sp;
         }
-    }
-    for (auto& [path, h] : handles_) {
-        auto* sh = static_cast<SplitterHandle*>(h);
-        if (statusKnown_ && path == statusPath_)
-            sh->setStatusToggle([this] { toggleStatusPane(); }, statusFirst_, statusApplied_);
-        else
-            sh->clearStatusToggle();
-    }
+    } else
+        statusKnown_ = false;
     // Remembered across sessions: a status pane left collapsed comes back collapsed; leaving compact mode restores it.
+    // The pane showing again while the split is collapsed means the player dragged the divider out: that is a restore.
+    if (statusSeen && statusApplied_ && !statusPending_) {
+        statusApplied_ = false;
+        compact::setStatusCollapsed(false);
+    }
     if (statusKnown_ && compact::statusCollapsed() && !statusApplied_) {
-        statusApplied_ = true;
+        statusApplied_ = statusPending_ = true;
         const std::string path = statusPath_;
         const double pct = skin::collapsedPct({path, statusFirst_, statusSplit_.vert, true});
         QMetaObject::invokeMethod(
@@ -1005,6 +964,7 @@ void SkinWindow::apply(const skin::SkinSnapshot& s) {
             [this, path, pct] {
                 live_->setSplitter(path, pct);
                 syncFromLive();
+                statusPending_ = false;
             },
             Qt::QueuedConnection);
     } else if (!compact_ && statusApplied_ && !statusPath_.empty()) {
@@ -1019,6 +979,9 @@ void SkinWindow::apply(const skin::SkinSnapshot& s) {
             },
             Qt::QueuedConnection);
     }
+    placeStatusShowButton();
+    for (StatPanelWidget* sp : infos_) sp->setStatusToggleVisible(statusToggleAvailable());
+    applyStatusOfferToPages();
 
     // Window title, from a winset of the main window's `title`.
     std::string t;
@@ -1461,6 +1424,7 @@ void SkinWindow::refreshCompact() {
     const bool now = compact::active(QSizeF(width(), clientHeight()));
     if (now == compact_) return;
     compact_ = now;
+    lastGen_ = static_cast<decltype(lastGen_)>(-1);  // the layout is applied again: rows fold or unfold, the pane comes back
     compact::setPagesActive(now);
     for (StatPanelWidget* sp : infos_) sp->setCompact(now);
     applyCompactToPages();
@@ -1492,7 +1456,7 @@ void SkinWindow::foldButtons(const skin::SkinSnapshot& s) {
     std::set<std::string> folded;
     if (compact_) {
         std::vector<skin::ButtonInfo> buttons, inputs;
-        std::vector<std::string> keys;
+        std::vector<std::string> keys, texts, commands;
         for (const skin::Control& c : s.tree.controls) {
             if (!c.top.empty() || !c.visible || c.offPane) continue;
             if (c.type == "INPUT") {
@@ -1508,22 +1472,26 @@ void SkinWindow::foldButtons(const skin::SkinSnapshot& s) {
                 if (s.props.controlProp(c.window, c.name, key, v)) return v;
                 return c.elem ? c.elem->str(key, "") : std::string();
             };
-            std::string chk;
             const std::string bt = skin::lowerAscii(get("button-type"));
             skin::ButtonInfo b;
             b.window = c.window;
             b.rect = c.rect;
-            b.plain = (bt.empty() || bt == "pushbutton") && !s.props.controlProp(c.window, c.name, "is-checked", chk) &&
-                      !(c.elem && c.elem->get("is-checked"));
+            // A push button is a button whose button-type is not pushbox / checkbox. A group or an is-checked saved with it (vg's
+            // Wiki / Forum / Rules row has both) changes nothing for a push button: it only means something to the others.
+            b.plain = bt.empty() || bt == "pushbutton";
             b.hasText = !get("text").empty();
             b.hasCommand = !get("command").empty();
             buttons.push_back(b);
             keys.push_back(c.window + "." + c.name);
+            texts.push_back(get("text"));
+            commands.push_back(get("command"));  // the folded button is not placed, so the menu keeps what it needs
         }
         for (const auto& row : skin::foldableRows(buttons, inputs)) {
             FoldedRow fr;
             for (int i : row) {
                 fr.members.push_back(keys[i]);
+                fr.labels << QString::fromStdString(texts[i]).remove('&');
+                fr.commands << QString::fromStdString(commands[i]);
                 folded.insert(keys[i]);
             }
             const std::string first = fr.members.front();
@@ -1537,17 +1505,13 @@ void SkinWindow::foldButtons(const skin::SkinSnapshot& s) {
                 connect(mb, &QPushButton::clicked, this, [this, first] {
                     const auto it = folds_.find(first);
                     if (it == folds_.end()) return;
-                    QStringList labels;
-                    const std::vector<std::string> members = it->second.members;
-                    for (const std::string& k : members) {
-                        const auto w = widgets_.find(k);
-                        auto* b = w == widgets_.end() ? nullptr : qobject_cast<QPushButton*>(w->second);
-                        labels << (b ? QString(b->text()).remove('&') : QString::fromStdString(k));
-                    }
-                    CompactListPopup::open(it->second.button, labels, -1, [this, members](int i) {
-                        if (i < 0 || i >= int(members.size())) return;
-                        const auto w = widgets_.find(members[i]);
-                        if (auto* b = w == widgets_.end() ? nullptr : qobject_cast<QPushButton*>(w->second)) b->click();
+                    QStringList labels = it->second.labels;
+                    const QStringList commands = it->second.commands;
+                    if (statusToggleAvailable()) labels << (statusApplied_ ? QStringLiteral("Show status") : QStringLiteral("Hide status"));
+                    CompactListPopup::open(it->second.button, labels, -1, [this, commands](int i) {
+                        if (i == int(commands.size())) return toggleStatusPane();  // the extra entry
+                        if (i < 0 || i >= int(commands.size()) || commands[i].isEmpty()) return;
+                        emit buttonCommand(commands[i]);  // what the button's own click sends
                     });
                 });
                 fr.button = mb;
@@ -1563,6 +1527,52 @@ void SkinWindow::foldButtons(const skin::SkinSnapshot& s) {
         if (!next.count(k) && f.button) delete f.button;
     folds_ = std::move(next);
     folded_ = std::move(folded);
+}
+
+void SkinWindow::placeStatusShowButton() {
+    const bool want = compact_ && statusKnown_ && statusApplied_;
+    if (!want) {
+        if (statusShow_) statusShow_->hide();
+        return;
+    }
+    if (!statusShow_) {
+        statusShow_ = new QPushButton(this);
+        statusShow_->setObjectName("statusShowButton");
+        statusShow_->setFocusPolicy(Qt::NoFocus);
+        statusShow_->setAccessibleName(QStringLiteral("Show status"));
+        connect(statusShow_, &QPushButton::clicked, this, &SkinWindow::toggleStatusPane);
+    }
+    // The pane has no size, so the button sits at the outer corner of its side, over the chat.
+    const bool vert = statusSplit_.vert;
+    QString arrow;  // U+25B8 / U+25C2 / U+25BE / U+25B4: points the way the pane opens
+    if (vert)
+        arrow = statusFirst_ ? QStringLiteral("\u25B8") : QStringLiteral("\u25C2");
+    else
+        arrow = statusFirst_ ? QStringLiteral("\u25BE") : QStringLiteral("\u25B4");
+    statusShow_->setText(arrow + QStringLiteral(" Status"));
+    statusShow_->setToolTip(QStringLiteral("Show status"));
+    const int w = 112, h = 40;
+    const skin::Rect& box = statusSplit_.box;
+    int x = box.x0, y = box.y0 + menuBarHeight();
+    if (!statusFirst_) {
+        if (vert) x = box.x1 - w;
+        else y = box.y1 + menuBarHeight() - h;
+    }
+    statusShow_->setGeometry(x, y, w, h);
+    statusShow_->show();
+    statusShow_->raise();
+}
+
+void SkinWindow::applyStatusOfferToPages() {
+    const bool offered = statusToggleAvailable();
+    compact::setPagesStatusOffered(offered);
+    if (offered == statusOfferedToPages_) return;
+    statusOfferedToPages_ = offered;
+#if FUGUE_HTML_WEBENGINE || FUGUE_HTML_WEBVIEW
+    const QString js = QStringLiteral("window.__fugueCompactStatus&&window.__fugueCompactStatus(%1)").arg(offered ? "true" : "false");
+    for (BrowserPane* bp : browsers_)
+        if (bp && bp->page()) bp->page()->runJavaScript(js);
+#endif
 }
 
 void SkinWindow::toggleStatusPane() {
