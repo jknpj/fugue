@@ -160,6 +160,23 @@ function refreshLabel() {
   label.appendChild(ar);
 }
 function tell(op) { try { window.cef_to_byond('byond://__fugue_compact?op=' + op); } catch (x) {} }
+// A one-time diagnostic for Logs -> Copy: class/id names only, never text.
+function pathOf(el) {
+  var out = [];
+  for (var a = el; a && a.nodeType === 1 && a !== document.documentElement && out.length < 8; a = a.parentElement) {
+    var s = a.tagName.toLowerCase();
+    if (a.id) s += '#' + a.id;
+    if (a.className && typeof a.className === 'string' && a.className.trim())
+      s += '.' + a.className.trim().split(/\s+/).slice(0, 5).join('.');
+    out.push(s);
+  }
+  return out.join('<');
+}
+function diag(what) {
+  if (window.__fugueDiagSent) return;
+  window.__fugueDiagSent = 1;
+  tell('diag ' + encodeURIComponent(what));
+}
 function closeList() { var was = !!overlay; if (overlay && overlay.parentNode) overlay.parentNode.removeChild(overlay); overlay = null; if (was) tell('list-closed'); return was; }
 // Escape closes the list; the host calls __fugueCompactClose() for the Android Back key when it can.
 document.addEventListener('keydown', function (e) { if (overlay && (e.key === 'Escape' || e.key === 'Esc')) { e.preventDefault(); e.stopPropagation(); closeList(); } }, true);
@@ -226,21 +243,24 @@ function ensureStyle() {
   panelStyle = document.createElement('style');
   panelStyle.id = 'fugue-compact-style';
   panelStyle.textContent =
-    '.fugue-compact-panel .StatTabBackground{visibility:hidden!important;height:46px!important;min-height:46px!important;max-height:46px!important;overflow:hidden!important}' +
+    '.fugue-compact-panel .StatTabBackground{height:46px!important;min-height:46px!important;max-height:46px!important;overflow:hidden!important;padding:0!important;margin:0!important;border:0!important}' +
+    '.fugue-compact-panel .StatTabBackground>*{display:none!important}' +  // no rows kept: the slot is the bar's one row, the rest is the chat's
     '.fugue-stat-collapsed [data-fugue-stat="stack"],.fugue-stat-collapsed [data-fugue-stat="drag"]{display:none!important}' +
     '.fugue-stat-collapsed [data-fugue-stat="chat"]{height:100%!important}';
   (document.head || document.documentElement).appendChild(panelStyle);
 }
 function markStack(c) {
-  // The strip's ancestor Stack/Flex followed by a drag handle (empty, thin) followed by the chat (holds the chat's own elements).
+  // The panel's layout: the stat Stack/Flex, then the drag handle (thin, holding the divider and its number input), then the
+  // chat (its own tab strip). An inner Stack inside the stat panel is skipped: what follows it is not a handle.
   // Anything else: the layout is left alone (the strip is still folded, the stat part just cannot be hidden).
   var stack = null, drag = null, chat = null;
   for (var a = c.parentElement; a && a !== document.body; a = a.parentElement) {
     if (!(a.classList.contains('Stack') || a.classList.contains('Flex'))) continue;
     var d = a.nextElementSibling, ch = d && d.nextElementSibling;
     if (!d || !ch) continue;
-    var thin = d.getBoundingClientRect().height <= 24 && !norm(d.textContent) && !d.querySelector('.Button, .Tabs__tab, input');
-    if (thin && ch.querySelector('[class*="Chat"]')) { stack = a; drag = d; chat = ch; break; }
+    if (d.getBoundingClientRect().height > 24 || !d.querySelector('.Divider, input')) continue;
+    if (!ch.querySelector('[class*="Chat"], .Tabs')) continue;
+    stack = a; drag = d; chat = ch; break;
   }
   if (!stack) return false;
   stack.setAttribute('data-fugue-stat', 'stack');
@@ -302,6 +322,8 @@ function installPanel() {
   panelTimer = setInterval(syncBar, 400);
   setPanelCollapsed(PCOL && stackOk, false);
   syncBar();
+  var dcs = getComputedStyle(c);
+  diag('panel ' + pathOf(c) + ' vis=' + dcs.visibility + ' op=' + dcs.opacity + ' disp=' + dcs.display + ' h=' + Math.round(c.getBoundingClientRect().height) + ' stack=' + (stackOk ? 1 : 0) + ' bar=' + Math.round(bar.getBoundingClientRect().width) + 'x' + Math.round(bar.getBoundingClientRect().height) + ' vp=' + window.innerWidth + 'x' + window.innerHeight);
   return true;
 }
 function install() {
@@ -316,6 +338,7 @@ function install() {
   h.parentNode.insertBefore(bar, h);
   h.style.setProperty('display', 'none', 'important');
   refreshLabel();
+  diag('menu ' + pathOf(c) + ' hide=' + pathOf(h) + ' disp=' + getComputedStyle(h).display + ' vis=' + getComputedStyle(h).visibility + ' tabs=' + tabsOf(c).length);
   observer = new MutationObserver(function () { schedule(); });
   observer.observe(c, { childList: true, subtree: true, attributes: true, characterData: true });
   return true;

@@ -398,7 +398,7 @@ window.removeTab=function(name){ var e=document.getElementById(name); if(e) menu
         eval(pane, "window.__fugueCompactStatus(true)");  // found one
         QCOMPARE(eval(pane, "getComputedStyle(document.getElementById('fugue-compact-status-toggle')).display").toString(), QString("block"));
         eval(pane, "document.getElementById('fugue-compact-status-toggle').click()");
-        QCOMPARE(eval(pane, "window.posted.join('|')").toString(), QString("byond://__fugue_compact?op=toggle-status"));
+        QCOMPARE(eval(pane, "window.posted.filter(function(u){return u.indexOf('op=diag')<0}).join('|')").toString(), QString("byond://__fugue_compact?op=toggle-status"));  // the one-time diag is not an op
         eval(pane, "window.__fugueCompactStatus(false)");
         QCOMPARE(eval(pane, "getComputedStyle(document.getElementById('fugue-compact-status-toggle')).display").toString(), QString("none"));
         // the page tells the host when its tab list is open (Android Back closes it first) and when it is closed
@@ -485,15 +485,17 @@ tab_change('Status');
         // a game's own <div id="menu" class="overlay"> with no tabs
         checkLeftAlone("<html><body><canvas></canvas><div id=\"menu\" class=\"overlay\"></div></body></html>");
     }
-    // The tgui chat panel of NSV / Bee: Stat tabs (Buttons in a Section) over a draggable divider over the chat, all in #react-root.
+    // The tgui chat panel of NSV / Bee, with the classes its real page has (from the recorded tgui-panel bundle): the Stat
+    // strip in .StatTabBackground, a thin drag handle (a Divider and its number input) and the chat Stack with its Tabs.
     static QString tguiPanelHtml() {
-        return R"(<html><body style="margin:0;height:100vh"><div id="react-root" style="height:100vh"><div class="Pane" style="height:100%">
-<div class="Stack Stack--vertical Flex" style="height:60%"><div class="Flex__item"><div class="StatTabBackground"><div class="Section"><div class="Section__content" id="tabs"></div></div></div></div><div class="StatBackground">rows</div></div>
-<div class="Box" id="drag" style="height:10px"></div>
-<div class="Stack Stack--vertical Flex" id="chatstack" style="height:40%"><div class="ChatTabs">chat tabs</div><div>chat lines</div></div></div></div>
+        return R"(<html><body style="margin:0;height:100vh"><div id="react-root" style="height:100vh"><div class="theme-light"><div class="Layout Window" style="height:100%">
+<div class="Stack Stack--vertical Flex" id="statstack" style="height:60%"><div class="Flex__item"><div class="StatTabBackground"><div class="Section"><div class="Section__rest"><div class="Section__content" id="tabs"></div></div></div></div></div><div><div class="StatBackground">rows</div></div></div>
+<div id="drag" style="height:10px"><div class="color-bg-grey"><div class="Divider Divider--horizontal"></div><input class="NumberInput__input"></div></div>
+<div class="Stack Stack--vertical Flex" id="chatstack" style="height:40%"><div class="Stack__item Flex__item"><div class="Section"><div class="Section__rest"><div class="Section__content"><div class="Stack Stack--horizontal Flex"><div class="Stack__item Flex__item"><div class="Tabs Tabs--horizontal"><div class="Tab Tabs__Tab Tab--selected">Common</div></div><div class="Button Button--color--transparent"><div class="Button__content">OOC</div></div></div></div></div></div></div></div><div class="Stack__item Flex__item"><div class="Section Section--fill Section--fitted">chat lines</div></div></div>
+</div></div></div>
 <script>window.picked=[]; var host=document.getElementById('tabs');
-function mk(n){ var b=document.createElement('div'); b.className='Button Button--color--transparent'+(n==='Status'?' Button--selected':''); b.textContent=n;
-  b.addEventListener('click',function(){ window.picked.push(n); Array.from(host.children).forEach(function(c){ c.className='Button Button--color--transparent'+(c===b?' Button--selected':''); }); }); host.appendChild(b); }
+function mk(n){ var b=document.createElement('div'); b.className='Button Button--hasContent Button--color--transparent'+(n==='Status'?' Button--selected':''); var i=document.createElement('div'); i.className='Button__content'; i.textContent=n; b.appendChild(i);
+  b.addEventListener('click',function(){ window.picked.push(n); Array.from(host.children).forEach(function(c){ c.className='Button Button--hasContent Button--color--transparent'+(c===b?' Button--selected':''); }); }); host.appendChild(b); }
 ['Status','Faction','Admin','Ghost','IC','Mentor','Object','OOC','Preferences'].forEach(mk);</script></body></html>)";
     }
     void theTguiPanelStatStripIsFoldedWithoutTouchingTheReactTree() {
@@ -504,13 +506,21 @@ function mk(n){ var b=document.createElement('div'); b.className='Button Button-
         pane->setGeometry(0, 0, 380, 420);
         eval(pane, "window.posted=[]; window.cef_to_byond=function(u){window.posted.push(u)}");
         const QString before = eval(pane, "document.getElementById('react-root').outerHTML").toString();
+        const int statTopBefore = eval(pane, "Math.round(document.querySelector('.StatBackground').getBoundingClientRect().top)").toInt();
         eval(pane, statTabsCompactScript(true, false, false));
         QTRY_VERIFY_WITH_TIMEOUT(eval(pane, "!!document.getElementById('fugue-compact-tabs')").toBool(), 8000);
         // the bar is a body child over the strip, not part of the React tree; the tree differs only by the three marks
         QVERIFY(!eval(pane, "!!document.getElementById('react-root').querySelector('#fugue-compact-tabs')").toBool());
         QCOMPARE(eval(pane, "document.getElementById('react-root').outerHTML.replace(/ data-fugue-stat=\"[a-z]+\"/g,'')").toString(), before);
-        QCOMPARE(eval(pane, "getComputedStyle(document.querySelector('.StatTabBackground')).visibility").toString(), QString("hidden"));
-        QCOMPARE(eval(pane, "document.querySelector('.StatTabBackground').getBoundingClientRect().height").toInt(), 46);
+        // its space is collapsed to the one bar row: no tab rows are kept, and the stat content moves up under the bar
+        QCOMPARE(eval(pane, "document.querySelector('.StatTabBackground').offsetHeight").toInt(), 46);
+        QCOMPARE(eval(pane, "getComputedStyle(document.querySelector('.StatTabBackground .Section')).display").toString(), QString("none"));
+        const int statTopAfter = eval(pane, "Math.round(document.querySelector('.StatBackground').getBoundingClientRect().top)").toInt();
+        QVERIFY(statTopAfter < statTopBefore);
+        QVERIFY(statTopAfter >= eval(pane, "Math.round(document.getElementById('fugue-compact-tabs').getBoundingClientRect().bottom)").toInt());
+        QCOMPARE(eval(pane, "document.querySelector('[data-fugue-stat=stack]').id").toString(), QString("statstack"));  // the outer Stack, not an inner one
+        // the one-time diagnostic for Logs -> Copy: classes only, and it says the strip was matched and the stack found
+        QVERIFY(eval(pane, "window.posted.some(function(u){return u.indexOf('op=diag')>=0 && u.indexOf('StatTabBackground')>=0 && u.indexOf('stack%3D1')>=0})").toBool());
         QVERIFY(eval(pane, "document.querySelector('#fugue-compact-tabs button').textContent").toString().startsWith("Status"));
         // a pick clicks the page's own button
         eval(pane, "document.querySelector('#fugue-compact-tabs button').click()");
@@ -535,6 +545,40 @@ function mk(n){ var b=document.createElement('div'); b.className='Button Button-
         eval(pane, "window.__fugueCompactTabs(false)");
         QTRY_VERIFY_WITH_TIMEOUT(!eval(pane, "!!document.getElementById('fugue-compact-tabs')").toBool(), 4000);
         QCOMPARE(eval(pane, "document.getElementById('react-root').outerHTML").toString(), before);
+        delete pane;
+    }
+    // A real recorded tgui page (FUGUE_PANEL_HTML, never part of the repository) with synthetic stat data: the strip keeps
+    // one bar row only and the stat content moves up under it. Saves 8-real-panel-folded.png when FUGUE_SHOT_DIR is set.
+    void realPanelScreenshot() {
+        const QString path = qEnvironmentVariable("FUGUE_PANEL_HTML");
+        if (path.isEmpty()) QSKIP("FUGUE_PANEL_HTML not set");
+        QFile f(path);
+        QVERIFY(f.open(QIODevice::ReadOnly));
+        QWidget host;
+        host.resize(412, 340);
+        host.show();
+        auto* pane = loadPage(&host, QString::fromUtf8(f.readAll()));
+        pane->setGeometry(0, 0, 412, 340);
+        QTest::qWait(1200);
+        eval(pane, "window.update(JSON.stringify({type:'update', payload:{config:{title:'',status:2,interface:'tgui-panel',window:{key:'[0x1]-main',size:null,fancy:1,locked:4},client:{ckey:'x',address:'127.0.0.1',computer_id:'x',connection:'x'},user:{name:'x',ckey:'x',admin:null,age:0},revision:'',build:'',version:0,byond_version:516,byond_build:0,webview_version:''}, stat:[]}}))");
+        QTest::qWait(200);
+        eval(pane, "window.update(JSON.stringify({type:'stat/setStatTabs', payload:['Status','Faction','Admin','Ghost','IC','Mentor','Object','OOC','Preferences']}))");
+        eval(pane, "window.update(JSON.stringify({type:'stat/setPanelInfomation', payload:{'Synthetic line':{type:0,text:'Synthetic stat text'}}}))");
+        QTest::qWait(300);
+        // the text is drawn by the non-Status tab path; pick OOC (synthetic)
+        eval(pane, "Array.from(document.querySelectorAll('.StatTabBackground .Button')).find(function(b){return b.textContent==='OOC'}).click()");
+        QTest::qWait(200);
+        eval(pane, "window.posted=[]; window.cef_to_byond=function(u){window.posted.push(u)}");
+        const int statTopBefore = eval(pane, "Math.round(document.querySelector('.StatBackground').getBoundingClientRect().top)").toInt();
+        eval(pane, statTabsCompactScript(true));
+        QTRY_VERIFY_WITH_TIMEOUT(eval(pane, "!!document.getElementById('fugue-compact-tabs')").toBool(), 8000);
+        QTest::qWait(500);
+        QCOMPARE(eval(pane, "document.querySelector('.StatTabBackground').offsetHeight").toInt(), 46);
+        const int statTopAfter = eval(pane, "Math.round(document.querySelector('.StatBackground').getBoundingClientRect().top)").toInt();
+        QVERIFY(statTopAfter < statTopBefore);
+        QVERIFY(statTopAfter >= eval(pane, "Math.round(document.getElementById('fugue-compact-tabs').getBoundingClientRect().bottom)").toInt());
+        const QString dir = qEnvironmentVariable("FUGUE_SHOT_DIR");
+        if (!dir.isEmpty()) QVERIFY(pane->grab().save(QDir(dir).filePath("8-real-panel-folded.png")));
         delete pane;
     }
     // Documentation screenshots of the synthetic tgui panel page (FUGUE_SHOT_DIR): folded strip, open list, stat part hidden.
@@ -583,7 +627,7 @@ function mk(n){ var b=document.createElement('div'); b.className='Button Button-
         host.resize(380, 420);
         host.show();
         QString html = tguiPanelHtml();
-        html.replace("<div class=\"Box\" id=\"drag\" style=\"height:10px\"></div>", "<div class=\"Box\" id=\"drag\">drag text</div>");
+        html.replace("<div id=\"drag\" style=\"height:10px\"><div class=\"color-bg-grey\"><div class=\"Divider Divider--horizontal\"></div><input class=\"NumberInput__input\"></div></div>", "<div id=\"drag\" style=\"height:60px\">drag text</div>");
         auto* pane = loadPage(&host, html);
         pane->setGeometry(0, 0, 380, 420);
         eval(pane, statTabsCompactScript(true, false, false));
@@ -615,7 +659,7 @@ function mk(n){ var b=document.createElement('div'); b.className='Button Button-
         host.resize(380, 420);
         host.show();
         QString html = tguiPanelHtml();
-        html.replace("b.className='Button Button--color--transparent'+(n==='Status'?' Button--selected':''); b.textContent=n;",
+        html.replace("b.className='Button Button--hasContent Button--color--transparent'+(n==='Status'?' Button--selected':''); var i=document.createElement('div'); i.className='Button__content'; i.textContent=n; b.appendChild(i);",
                      "b.className='Tabs__tab'; var i=document.createElement('div'); i.className='Button'; i.textContent=n; b.appendChild(i);");
         html.replace("c.className='Button Button--color--transparent'+(c===b?' Button--selected':'');", "void 0;");
         auto* pane = loadPage(&host, html);
