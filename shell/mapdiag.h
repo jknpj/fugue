@@ -59,11 +59,15 @@ struct GuiState {
     uint64_t submitted = 0, paints = 0;
     uint64_t draws = 0, planRefusals = 0;
     QString rejection;  // the composition plan's refusal, "" when none
-    uint64_t recordAborts = 0, textureFailures = 0, surfaceFailures = 0, pipelineFailures = 0, bindingFailures = 0;
+    uint64_t spritesSkipped = 0, textureFailures = 0, surfaceFailures = 0, pipelineFailures = 0, bindingFailures = 0;
     uint64_t texturesLive = 0, textureBytes = 0;
     int maxTexture = 0;
     QSize largestFailedTexture, view;
     QString lastAbort, backend;
+    // The device cannot render float surfaces, so a plane master with a filter is refused and its plane (stock's game plane:
+    // walls, objects, mobs) is not drawn. refusedPlanes: the planes the latest plan refused, "-1,13".
+    bool floatSurfaces = false, floatFormat32 = false;
+    QString refusedPlanes;
 };
 
 // Reports. The worker calls worker() for every prepared scene (cheap: one pass over the sprites), the widget calls gui()

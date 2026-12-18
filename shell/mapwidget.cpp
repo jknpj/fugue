@@ -221,7 +221,10 @@ void MapWidget::refreshMetrics() {
         g.draws = plan.draws;
         g.planRefusals = planRefusalsTotal_ += plan.planRefusals;
         if (plan.rejection.reason != PlanRejection::None) g.rejection = QString::fromLatin1(plan.rejection.name());
-        g.recordAborts = plan.recordAborts;
+        g.spritesSkipped = plan.spritesSkipped;
+        g.floatSurfaces = plan.floatSurfaces;
+        g.floatFormat32 = plan.floatFormat32;
+        g.refusedPlanes = plan.refusedPlanes;
         g.textureFailures = plan.textureFailures;
         g.surfaceFailures = plan.surfaceFailures;
         g.pipelineFailures = plan.pipelineFailures;

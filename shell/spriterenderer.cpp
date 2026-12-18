@@ -240,6 +240,12 @@ uint64_t SpriteRenderer::prepare(QRhiResourceUpdateBatch* updates, const MapSpri
     d.stats.rejection = plan.rejection;
     d.stats.candidatePasses = plan.passes.size();
     d.stats.reachablePasses = plan.livePasses;
+    d.stats.floatSurfaces = d.floatSurfaces;
+    d.stats.floatFormat32 = d.floatFormat == QRhiTexture::RGBA32F;
+    d.stats.refusedPlanes.clear();
+    for (const auto& [plane, disposition] : plan.masterDisposition)
+        if (disposition == CompositionPlan::MasterDisposition::Refused)
+            d.stats.refusedPlanes += (d.stats.refusedPlanes.isEmpty() ? "" : ",") + QString::number(plane);
     d.stats.composition = plan.metrics;
     if (!plan.supported) {
         ++d.stats.planRefusals;
@@ -593,19 +599,16 @@ uint64_t SpriteRenderer::prepare(QRhiResourceUpdateBatch* updates, const MapSpri
             draws.push_back({bindings, first, offset, blend, emitted});
         return true;
     };
+    // A sprite whose resource cannot be made (a texture over the device limit, no pipeline) is left out and counted; the
+    // rest of the draw order still draws. Ending the preparation there would blank every sprite after it.
     for (int i : plan.schedule) {
         const auto& pass = plan.passes[i];
         for (const auto& item : pass.items)
-            if (!record(item, d.passDraws[i], pass.byteCapture ? 2 : 1, pass.bounds, pass.straightOutput)) {
-                ++d.stats.recordAborts;
-                return uploaded;
-            }
+            if (!record(item, d.passDraws[i], pass.byteCapture ? 2 : 1, pass.bounds, pass.straightOutput))
+                ++d.stats.spritesSkipped;
     }
     for (const auto& item : final)
-        if (!record(item, d.finalDraws, false, source)) {
-            ++d.stats.recordAborts;
-            return uploaded;
-        }
+        if (!record(item, d.finalDraws, false, source)) ++d.stats.spritesSkipped;
     // Animation cells disappear from a single plan but return on the next cycle.
     // Keep a bounded idle texture working set instead of uploading every cycle.
     uint64_t idleBytes = 0;

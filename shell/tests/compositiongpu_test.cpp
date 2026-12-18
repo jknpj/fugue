@@ -161,7 +161,49 @@ private slots:
         QVERIFY2(!QDir(directory.filePath("res")).entryList(QDir::Files).empty(), "Missing stock replay resources");
         stockSets_ = sets;
     }
-    void stockParityReplay_data() {
+    // A sprite whose texture the device cannot make (wider than its limit, as a large icon is on a phone) is left out and
+    // counted; the sprites after it in draw order still draw. Ending the preparation there blanked them all.
+    void aFailingSpriteDoesNotBlankTheRest() {
+        GpuComparison gpu;
+        const QRect source(0, 0, 32, 16);
+        QVERIFY2(gpu.initialize(source.size()), "Required GPU backend could not be initialized");
+        const int limit = gpu.rhi->resourceLimit(QRhi::TextureSizeMax);
+        auto patch = [](QColor color, int x, float layer) {
+            MapSprite s = test::ink(0);
+            s.image = QImage(8, 8, QImage::Format_RGBA8888);
+            s.image.fill(color);
+            s.position = QPoint(x, 0);
+            s.layer = layer;
+            return s;
+        };
+        MapSprites scene;
+        scene.push_back(patch(Qt::red, 0, 1));
+        MapSprite wide = patch(Qt::blue, 8, 2);
+        wide.image = QImage(limit + 1, 1, QImage::Format_RGBA8888);  // no texture of this width exists on the device
+        wide.image.fill(Qt::blue);
+        wide.size = QSize(8, 8);
+        scene.push_back(wide);
+        scene.push_back(patch(Qt::green, 16, 3));
+        scene.push_back(patch(Qt::yellow, 24, 4));
+        const auto image = gpu.render(gpu.reference, scene, source);
+        QVERIFY(!image.isNull());
+        const auto stats = gpu.reference.takeStats();
+        QCOMPARE(stats.textureFailures, uint64_t(1));
+        QCOMPARE(stats.spritesSkipped, uint64_t(1));
+        QCOMPARE(stats.largestTexture, QSize(limit + 1, 1));
+        QVERIFY2(stats.lastAbort.contains("texture"), qPrintable(stats.lastAbort));
+        QCOMPARE(image.pixelColor(4, 4), QColor(Qt::red));
+        QCOMPARE(image.pixelColor(12, 4).alpha(), 0);  // the one that failed is not drawn
+        QCOMPARE(image.pixelColor(20, 4), QColor(Qt::green));
+        QCOMPARE(image.pixelColor(28, 4), QColor(Qt::yellow));
+        // The counters run for the whole life of the renderer: the next frame counts it again, and draws the rest again.
+        scene[2].position += QPoint(0, 4);
+        const auto again = gpu.render(gpu.reference, scene, source);
+        QVERIFY(!again.isNull());
+        QCOMPARE(gpu.reference.takeStats().spritesSkipped, uint64_t(2));
+        QCOMPARE(again.pixelColor(20, 8), QColor(Qt::green));
+        QCOMPARE(again.pixelColor(28, 4), QColor(Qt::yellow));
+    }    void stockParityReplay_data() {
         QTest::addColumn<QString>("set");
         for (const auto& set : stockSets_) QTest::newRow(qPrintable(set)) << set;
     }

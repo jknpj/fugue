@@ -99,9 +99,15 @@ QStringList build(const State& s) {
                    .arg(g.draws)
                    .arg(g.planRefusals)
                    .arg(g.rejection.isEmpty() ? QStringLiteral("none") : g.rejection);
-        out << QStringLiteral("draw failures: record-aborts=%1 texture=%2 surface=%3 pipeline=%4 bindings=%5 | textures=%6 (%7 MB) "
+        out << QStringLiteral("float-surfaces=%1 refused-planes=%2%3")
+                   .arg(g.floatSurfaces ? (g.floatFormat32 ? "yes(32-bit)" : "yes(16-bit)") : "NO")
+                   .arg(g.refusedPlanes.isEmpty() ? QStringLiteral("none") : g.refusedPlanes)
+                   .arg(!g.floatSurfaces && !g.refusedPlanes.isEmpty()
+                            ? QStringLiteral("  <- a filtered plane master is refused without float surfaces: its plane is not drawn")
+                            : QString());
+        out << QStringLiteral("draw failures: skipped-sprites=%1 texture=%2 surface=%3 pipeline=%4 bindings=%5 | textures=%6 (%7 MB) "
                               "max-texture=%8 largest-failed=%9x%10 last=\"%11\"")
-                   .arg(g.recordAborts)
+                   .arg(g.spritesSkipped)
                    .arg(g.textureFailures)
                    .arg(g.surfaceFailures)
                    .arg(g.pipelineFailures)
@@ -136,13 +142,13 @@ QString signature(const State& s) {
     k += QStringLiteral("|res%1,%2,%3,%4|").arg(w.resList).arg(w.resStored).arg(w.resPending).arg(w.resMissing);
     k += QStringLiteral("g%1,%2,%3,%4,%5,%6,%7,%8|%9")
              .arg(g.have)
-             .arg(g.recordAborts)
+             .arg(g.spritesSkipped)
              .arg(g.textureFailures)
              .arg(g.surfaceFailures)
              .arg(g.pipelineFailures)
              .arg(g.bindingFailures)
              .arg(g.planRefusals ? 1 : 0)
-             .arg(g.rejection, g.backend);
+             .arg(g.rejection, g.backend + g.refusedPlanes + (g.floatSurfaces ? "f" : "n"));
     return k;
 }
 

@@ -96,7 +96,9 @@ private slots:
         g.view = {900, 400};
         g.submitted = 50;
         g.paints = 52;
-        g.recordAborts = 3;
+        g.spritesSkipped = 3;
+        g.floatSurfaces = false;
+        g.refusedPlanes = "-1,13";
         g.textureFailures = 3;
         g.maxTexture = 2048;
         g.largestFailedTexture = {4096, 64};
@@ -106,7 +108,7 @@ private slots:
         for (const char* want : {"eye=72,89 z=1", "sight=0x300", "see_invisible=60", "sprites=5 by plane: -2:3 -1:2",
                                  "masters: -1=ok", "incomplete=icons", "Missing=2", "MalformedSource=1", "UNFINISHED",
                                  "stored=90 pending=10 missing-now=2", "backend=OpenGL ES 2.0", "submitted=50 paints=52",
-                                 "record-aborts=3 texture=3", "max-texture=2048", "largest-failed=4096x64",
+                                 "skipped-sprites=3 texture=3", "float-surfaces=NO refused-planes=-1,13", "max-texture=2048", "largest-failed=4096x64",
                                  "limit 2048"})
             QVERIFY2(text.contains(want), want);
         QVERIFY(mapdiag::section().startsWith("===== map diag (this run"));
@@ -164,10 +166,10 @@ private slots:
         QCOMPARE(lines_.size(), 1);
         now_ += mapdiag::kChangeGapNs;
         g.textureFailures = 1;
-        g.recordAborts = 1;
+        g.spritesSkipped = 1;
         mapdiag::gui(g);
         QCOMPARE(lines_.size(), 2);
-        QVERIFY(lines_.last().contains("record-aborts=1 texture=1"));
+        QVERIFY(lines_.last().contains("skipped-sprites=1 texture=1"));
     }
 
     void theLastSnapshotSurvivesIntoTheNextRun() {
