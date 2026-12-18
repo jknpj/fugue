@@ -154,6 +154,11 @@ public:
     void refreshCompact();
     // Collapses the status pane so the chat has the whole side, or restores it; remembered across sessions.
     void toggleStatusPane();
+    // The server the window shows changed (a link hop): the status pane takes the new server's remembered state (compact::setServer
+    // has already switched the keys).
+    void compactServerChanged();
+    // Android Back with a page's stat tab list open: asks the pages to close it. Invokable by name from the Back handler.
+    Q_INVOKABLE void closeCompactPageList();
     bool statusCollapsedNow() const { return statusApplied_; }
     bool statusToggleAvailable() const { return compact_ && statusKnown_; }
     QPushButton* statusShowButton() const { return statusShow_; }

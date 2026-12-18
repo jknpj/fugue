@@ -102,7 +102,7 @@ function buildBar() {
   t.title = 'Hide status';
   t.textContent = '\u25B4';
   t.style.cssText = 'display:' + (STAT ? 'block' : 'none') + ';flex:0 0 44px;min-height:44px;box-sizing:border-box;margin:0;padding:0;font:inherit;font-size:16px;color:inherit;background:rgba(128,128,128,.28);border:1px solid rgba(128,128,128,.6);border-radius:6px;';
-  t.addEventListener('click', function (e) { e.preventDefault(); try { window.cef_to_byond('byond://__fugue_compact?op=toggle-status'); } catch (x) {} });
+  t.addEventListener('click', function (e) { e.preventDefault(); tell('toggle-status'); });
   b.appendChild(t);
   toggle = t;
   return b;
@@ -118,7 +118,8 @@ function refreshLabel() {
   var text = cur ? norm(cur.textContent) : (tabs.length ? norm(tabs[0].textContent) : '');
   label.textContent = text + '  \u25BE';
 }
-function closeList() { var was = !!overlay; if (overlay && overlay.parentNode) overlay.parentNode.removeChild(overlay); overlay = null; return was; }
+function tell(op) { try { window.cef_to_byond('byond://__fugue_compact?op=' + op); } catch (x) {} }
+function closeList() { var was = !!overlay; if (overlay && overlay.parentNode) overlay.parentNode.removeChild(overlay); overlay = null; if (was) tell('list-closed'); return was; }
 // Escape closes the list; the host calls __fugueCompactClose() for the Android Back key when it can.
 document.addEventListener('keydown', function (e) { if (overlay && (e.key === 'Escape' || e.key === 'Esc')) { e.preventDefault(); e.stopPropagation(); closeList(); } }, true);
 function openList() {
@@ -146,6 +147,7 @@ function openList() {
   overlay.addEventListener('click', closeList);
   overlay.appendChild(panel);
   document.body.appendChild(overlay);
+  tell('list-open');  // the host's Back key closes the list before anything else
   var curRow = panel.children[tabs.indexOf(cur)];
   if (curRow && curRow.scrollIntoView) curRow.scrollIntoView({ block: 'center' });
 }

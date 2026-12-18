@@ -98,6 +98,9 @@ std::atomic<bool> g_statusOffered{false};
 bool pagesStatusOffered() { return g_statusOffered.load(); }
 void setPagesStatusOffered(bool on) { g_statusOffered.store(on); }
 void setPagesActive(bool on) { g_pages.store(on); }
+std::atomic<bool> g_pageList{false};
+bool pageListOpen() { return g_pageList.load(); }
+void setPageListOpen(bool open) { g_pageList.store(open); }
 bool active(QSizeF usable) { return decide(available(), forcedFromEnv(), setting(), usable); }
 
 bool statusCollapsed() {

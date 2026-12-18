@@ -954,6 +954,9 @@ int clientMain(int argc, char** argv) {  // called by app/launcher.cpp's main() 
     win.browseHost()->setHubStorePath(hubStorePath(cfg.host, cfg.port));
     QObject::connect(&serverKey, &fugue::shell::ServerKey::changed, &win, [&](const QString& host, quint16 port) {
         win.browseHost()->setHubStorePath(hubStorePath(host.toStdString(), port));
+        // The status pane's remembered state is per server: a hop to another server takes that server's.
+        fugue::shell::compact::setServer(QString::fromStdString(fugue::skin::worldKeyFor(host.toStdString(), port)));
+        win.compactServerChanged();
         gameMacrosPath = fugue::skin::userMacrosPath(macroDir, fugue::skin::worldKeyFor(host.toStdString(), port));
         userGame = fugue::skin::loadUserMacros(gameMacrosPath);
         filt.setUserMacros(userGame, userGlobal);

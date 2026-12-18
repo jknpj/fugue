@@ -247,6 +247,8 @@ SkinWindow::SkinWindow(QWidget* parent) : QWidget(parent), live_(std::make_share
     connect(host_, &BrowseHost::byondLink, this, &SkinWindow::byondLink);
     connect(host_, &BrowseHost::compactCommand, this, [this](const QString& op) {
         if (op == QLatin1String("toggle-status")) toggleStatusPane();
+        else if (op == QLatin1String("list-open")) compact::setPageListOpen(true);
+        else if (op == QLatin1String("list-closed")) compact::setPageListOpen(false);
     });
     connect(host_, &BrowseHost::worldLink, this, &SkinWindow::worldLink);
     connect(host_, &BrowseHost::pageSource, this, &SkinWindow::pageSource);
@@ -1578,6 +1580,24 @@ void SkinWindow::applyStatusOfferToPages() {
     const QString js = QStringLiteral("window.__fugueCompactStatus&&window.__fugueCompactStatus(%1)").arg(offered ? "true" : "false");
     for (BrowserPane* bp : browsers_)
         if (bp && bp->page()) bp->page()->runJavaScript(js);
+#endif
+}
+
+void SkinWindow::compactServerChanged() {
+    const bool wasCollapsed = statusApplied_;
+    statusApplied_ = statusPending_ = false;
+    if (statusKnown_ && !statusPath_.empty() && compact_ && wasCollapsed && !compact::statusCollapsed())
+        live_->setSplitter(statusPath_, compact::statusRestorePct());  // the new server's pane is shown
+    // (collapsed on the new server: apply() collapses it, as at startup)
+    lastGen_ = static_cast<decltype(lastGen_)>(-1);  // the layout is applied again even though the skin did not change
+    if (live_->loaded()) syncFromLive();
+}
+
+void SkinWindow::closeCompactPageList() {
+    compact::setPageListOpen(false);
+#if FUGUE_HTML_WEBENGINE || FUGUE_HTML_WEBVIEW
+    for (BrowserPane* bp : browsers_)
+        if (bp && bp->page()) bp->page()->runJavaScript(QStringLiteral("window.__fugueCompactClose&&window.__fugueCompactClose()"));
 #endif
 }
 

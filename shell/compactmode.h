@@ -39,6 +39,9 @@ void setPagesActive(bool on);
 // Whether pages are offered the status-pane toggle (the window found a status/chat split): read when a page is served.
 bool pagesStatusOffered();
 void setPagesStatusOffered(bool on);
+// A page's stat tab list is open (the page says so through the bridge): Android Back closes it before anything else.
+bool pageListOpen();
+void setPageListOpen(bool open);
 bool active(QSizeF usableDp);  // decide() with this build's availability, FUGUE_COMPACT and the saved setting
 
 // The status pane collapsed so the chat takes the whole side, and the split to restore it to (percent of the status

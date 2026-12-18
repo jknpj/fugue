@@ -9,6 +9,7 @@
 #include <atomic>
 #include "app/androiddiag.h"
 #include "app/backdecision.h"
+#include "shell/compactmode.h"
 #include "shell/androidpopups.h"
 
 namespace fugue::app {
@@ -80,7 +81,8 @@ bool androidBackHandle() {
     const bool popup = shell::androidHasOpenPopup();
     const bool confirm = g_confirmOpen.load();
     const bool game = g_gameActive.load();
-    const BackDecision d = decideBack(popup, confirm, game);
+    const bool pageList = shell::compact::pageListOpen();  // set by the page itself (it posts list-open / list-closed)
+    const BackDecision d = decideBack(popup, confirm, game, pageList);
     log(QStringLiteral("%1 (popup=%2 confirm=%3 game=%4)")
             .arg(QString::fromLatin1(backDecisionName(d)))
             .arg(popup)
@@ -93,6 +95,14 @@ bool androidBackHandle() {
             return true;
         case BackDecision::CancelConfirm:
             QMetaObject::invokeMethod(qApp, [] { if (g_confirm) g_confirm->reject(); }, Qt::QueuedConnection);
+            return true;
+        case BackDecision::ClosePageList:
+            // Consumed at once (this is the Android UI thread and must answer now); the page closes on the GUI thread. If the
+            // page was already gone the flag is cleared there, so a stale flag swallows one Back at most.
+            QMetaObject::invokeMethod(qApp, [] {
+                if (g_gameWindow) QMetaObject::invokeMethod(g_gameWindow.data(), "closeCompactPageList");
+                else shell::compact::setPageListOpen(false);
+            }, Qt::QueuedConnection);
             return true;
         case BackDecision::ConfirmQuit:
             QMetaObject::invokeMethod(qApp, [] { closeWhatIsOpenOrConfirm(); }, Qt::QueuedConnection);

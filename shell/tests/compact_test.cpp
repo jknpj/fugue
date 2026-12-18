@@ -337,6 +337,13 @@ window.removeTab=function(name){ var e=document.getElementById(name); if(e) menu
         QCOMPARE(eval(pane, "window.posted.join('|')").toString(), QString("byond://__fugue_compact?op=toggle-status"));
         eval(pane, "window.__fugueCompactStatus(false)");
         QCOMPARE(eval(pane, "getComputedStyle(document.getElementById('fugue-compact-status-toggle')).display").toString(), QString("none"));
+        // the page tells the host when its tab list is open (Android Back closes it first) and when it is closed
+        eval(pane, "window.posted=[]; document.querySelector('#fugue-compact-tabs button').click()");
+        QCOMPARE(eval(pane, "window.posted.join('|')").toString(), QString("byond://__fugue_compact?op=list-open"));
+        QVERIFY(eval(pane, "window.__fugueCompactClose()").toBool());
+        QCOMPARE(eval(pane, "window.posted.join('|')").toString(),
+                 QString("byond://__fugue_compact?op=list-open|byond://__fugue_compact?op=list-closed"));
+        QVERIFY(!eval(pane, "window.__fugueCompactClose()").toBool());  // nothing open: nothing to consume Back
         delete pane;
     }
     // A tg-style statbrowser with nine tabs (synthetic markup): links in one strip, one active.
@@ -517,6 +524,40 @@ window "chatpane"
         w.resize(520, 260);
         w.syncFromLive();
         QCOMPARE(w.statusShowButton()->geometry().right(), 519);
+        compact::init(QString());
+        compact::setServer(QString());
+    }
+    // A link hop to another server: each server keeps its own collapsed / shown state of the status pane.
+    void eachServerKeepsItsOwnPaneState() {
+        QTemporaryDir dir;
+        compact::init(dir.filePath("settings.ini"));
+        compact::setServer("a_6000");
+        SkinWindow w;
+        w.resize(400, 300);
+        w.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&w));
+        QVERIFY(w.loadSkin(windowSkin()).isEmpty());
+        w.syncFromLive();
+        std::string split;
+        w.toggleStatusPane();  // A: collapsed
+        QVERIFY(w.live()->winget("main.split", "splitter", split));
+        QCOMPARE(split, std::string("0"));
+        compact::setServer("b_6001");  // hop to B: never seen, so shown
+        w.compactServerChanged();
+        QVERIFY(w.live()->winget("main.split", "splitter", split));
+        QCOMPARE(split, std::string("50"));
+        QVERIFY(!w.statusCollapsedNow());
+        QVERIFY(!compact::statusCollapsed());
+        compact::setServer("a_6000");  // back to A: collapsed again
+        w.compactServerChanged();
+        QTRY_VERIFY_WITH_TIMEOUT(w.live()->winget("main.split", "splitter", split) && split == "0", 4000);
+        QVERIFY(w.statusCollapsedNow());
+        QVERIFY(compact::statusCollapsed());
+        compact::setServer("b_6001");
+        w.compactServerChanged();
+        QVERIFY(w.live()->winget("main.split", "splitter", split));
+        QCOMPARE(split, std::string("50"));  // and B is still shown
+        QVERIFY(!compact::statusCollapsed());
         compact::init(QString());
         compact::setServer(QString());
     }
