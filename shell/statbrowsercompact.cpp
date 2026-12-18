@@ -130,6 +130,12 @@ function buildBar() {
   btn.addEventListener('click', function (e) { e.preventDefault(); openList(); });
   b.appendChild(btn);
   label = btn;
+  labelTextNode = document.createTextNode('');
+  labelText = null;
+  btn.appendChild(labelTextNode);
+  var ar = document.createElement('span');  // a drawn down triangle, built once: the glyph may be missing from a phone's fonts
+  ar.style.cssText = 'display:inline-block;margin-left:10px;vertical-align:middle;border-left:6px solid transparent;border-right:6px solid transparent;border-top:8px solid currentColor;';
+  btn.appendChild(ar);
   // Hide the status pane: the host collapses it and offers its own button to bring it back.
   var t = document.createElement('button');
   t.type = 'button';
@@ -151,13 +157,12 @@ function current() {
   return null;
 }
 function refreshLabel() {
-  if (!container || !label) return;
+  if (!container || !label || !labelTextNode) return;
   var cur = current(), tabs = tabsOf(container);
   var text = cur ? norm(cur.textContent) : (tabs.length ? norm(tabs[0].textContent) : '');
-  label.textContent = text;
-  var ar = document.createElement('span');  // a drawn down triangle: the glyph may be missing from a phone's fonts
-  ar.style.cssText = 'display:inline-block;margin-left:10px;vertical-align:middle;border-left:6px solid transparent;border-right:6px solid transparent;border-top:8px solid currentColor;';
-  label.appendChild(ar);
+  if (text === labelText) return;  // rewriting it would mutate the observed page for nothing
+  labelText = text;
+  labelTextNode.nodeValue = text;
 }
 function tell(op) { try { window.cef_to_byond('byond://__fugue_compact?op=' + op); } catch (x) {} }
 // A one-time diagnostic for Logs -> Copy: class/id names only, never text.
@@ -177,20 +182,30 @@ function chromeVersion() {
   return m ? m[1] : 'na';
 }
 // The latest layout state for Logs -> Copy (the host keeps the last line as a section). Classes only, never text.
+function flushDiag() {
+  diagTimer = null;
+  if (pendingDiag === lastDiag) return;
+  lastDiag = pendingDiag;
+  ++diags;
+  tell('diag ' + encodeURIComponent(lastDiag));
+}
 function sendDiag() {
   if (!container) return;
   var cs = getComputedStyle(container);
   var sec = container.querySelector('.Section');
   var rules = -1;
   try { rules = panelStyle && panelStyle.sheet ? panelStyle.sheet.cssRules.length : -1; } catch (x) { rules = -2; }  // -2: a CSP-blocked sheet
-  tell('diag ' + encodeURIComponent(
+  pendingDiag =
     (panelMode ? 'panel ' : 'menu ') + pathOf(container) +
     ' disp=' + cs.display + ' h=' + Math.round(container.getBoundingClientRect().height) +
-    ' sheet=' + (panelStyle && panelStyle.parentNode ? 1 : 0) + ' rules=' + rules +
+    ' sheet=' + (panelStyle && document.documentElement.contains(panelStyle) ? 1 : 0) + ' rules=' + rules +
     ' tab=' + (sec ? getComputedStyle(sec).display : '-') +
     ' stack=' + (markedStack ? 1 : 0) + ' col=' + (PCOL ? 1 : 0) +
     ' show=' + (showBtn && showBtn.style.display === 'block' ? 1 : 0) +
-    ' ua=' + chromeVersion()));
+    ' ua=' + chromeVersion();
+  if (pendingDiag === lastDiag) return;  // only a change is sent
+  if (!lastDiag) { flushDiag(); return; }  // the first one goes out at once
+  if (!diagTimer) diagTimer = setTimeout(flushDiag, 3000);  // then at most one per 3 s
 }
 function closeList() { var was = !!overlay; if (overlay && overlay.parentNode) overlay.parentNode.removeChild(overlay); overlay = null; if (was) tell('list-closed'); return was; }
 // Escape closes the list; the host calls __fugueCompactClose() for the Android Back key when it can.
@@ -235,45 +250,69 @@ function uninstall() {
   if (panelMode) {
     document.documentElement.classList.remove('fugue-compact-panel', 'fugue-stat-collapsed');
     unmarkStack();
+    restoreForced();  // every property the strip and the marks were given goes back to what it had
     if (showBtn && showBtn.parentNode) showBtn.parentNode.removeChild(showBtn);
     showBtn = null;
     if (panelTimer) { clearInterval(panelTimer); panelTimer = null; }
+    if (diagTimer) { clearTimeout(diagTimer); diagTimer = null; }
     window.removeEventListener('resize', syncBar);
     if (panelStyle && panelStyle.parentNode) panelStyle.parentNode.removeChild(panelStyle);
     panelStyle = null;
     panelMode = false;
   }
   if (bar && bar.parentNode) bar.parentNode.removeChild(bar);
-  bar = null; label = null; toggle = null; container = null; hideEl = null;
+  bar = null; label = null; labelTextNode = null; labelText = null; toggle = null; container = null; hideEl = null;
   if (observer) { observer.disconnect(); observer = null; }
 }
 )JS"
-R"JS(// ---- The tgui chat panel (NSV, Bee): its Stat tabs and its chat are one React page. The strip keeps one row, our opaque bar
-// is that row (a child of the strip's slot), and the tab rows are hidden with inline styles set through CSSOM, which a
-// page's style-src CSP does not block; the stylesheet is only a helper, re-created if the page removes it. A pick clicks the
-// page's own button. The stat part is collapsed the same way, on marks set on three elements, and the page tells the host
-// so it is remembered per server.
+R"JS(// ---- The tgui chat panel (NSV, Bee): its Stat tabs and its chat are one React page. The strip keeps one row (46 px) and
+// our opaque bar is drawn over that row from outside every React node; the tab rows are hidden with inline styles set
+// through CSSOM, which a page's style-src CSP does not block, and the stylesheet is only a helper, re-created if removed.
+// A pick clicks the page's own button. The stat part is collapsed the same way, and the page tells the host so it is
+// remembered per server. Every property forced this way is recorded and restored when compact mode goes off.
 var panelStyle = null, markedStack = null, markedDrag = null, markedChat = null;
+var forced = [], labelTextNode = null, labelText = null, pendingDiag = '', lastDiag = '', diagTimer = null;
+var applies = 0, diags = 0;
 function ensureStyle() {
   if (panelStyle && panelStyle.parentNode && document.documentElement.contains(panelStyle)) return;
   panelStyle = document.createElement('style');
   panelStyle.id = 'fugue-compact-style';
   panelStyle.textContent =
     '.fugue-compact-panel .StatTabBackground{height:46px!important;min-height:46px!important;max-height:46px!important;overflow:hidden!important;padding:0!important;margin:0!important;border:0!important}' +
-    '.fugue-compact-panel .StatTabBackground>:not(#fugue-compact-tabs){display:none!important}' +  // no rows kept: the slot is the bar's one row
+    '.fugue-compact-panel .StatTabBackground>*{display:none!important}' +  // no rows kept: the slot is the bar's one row
     '.fugue-stat-collapsed [data-fugue-stat="stack"],.fugue-stat-collapsed [data-fugue-stat="drag"]{display:none!important}' +
     '.fugue-stat-collapsed [data-fugue-stat="chat"]{height:100%!important}';
   (document.head || document.documentElement).appendChild(panelStyle);
 }
-// CSSOM writes: a style-src CSP blocks style elements and attributes from markup, not these.
+// CSSOM writes: a style-src CSP blocks style elements and attributes from markup, not these. Each forced property keeps
+// what it had, so uninstall() puts the page back exactly.
 function force(el, prop, val) {
   if (!el) return;
   if (el.style.getPropertyValue(prop) === val && el.style.getPropertyPriority(prop) === 'important') return;
+  var known = false;
+  for (var i = 0; i < forced.length; i++) if (forced[i].el === el && forced[i].prop === prop) { known = true; break; }
+  if (!known) forced.push({ el: el, prop: prop, val: el.style.getPropertyValue(prop), prio: el.style.getPropertyPriority(prop) });
   el.style.setProperty(prop, val, 'important');
 }
+function release(el, prop) {
+  for (var i = forced.length - 1; i >= 0; i--) {
+    var f = forced[i];
+    if (f.el !== el || f.prop !== prop) continue;
+    if (f.val) f.el.style.setProperty(f.prop, f.val, f.prio); else f.el.style.removeProperty(f.prop);
+    forced.splice(i, 1);
+    return;
+  }
+  if (el) el.style.removeProperty(prop);
+}
+function restoreForced() {
+  for (var i = forced.length - 1; i >= 0; i--) {
+    var f = forced[i];
+    if (f.val) f.el.style.setProperty(f.prop, f.val, f.prio); else f.el.style.removeProperty(f.prop);
+  }
+  forced = [];
+}
 function hideStripChildren(c) {
-  for (var i = 0; i < c.children.length; i++)
-    if (c.children[i].id !== 'fugue-compact-tabs') force(c.children[i], 'display', 'none');
+  for (var i = 0; i < c.children.length; i++) force(c.children[i], 'display', 'none');
 }
 function layoutStrip(c) {
   if (!c) return;
@@ -305,14 +344,20 @@ function markStack(c) {
 function unmarkStack() {
   var m = document.querySelectorAll('[data-fugue-stat]');
   for (var i = 0; i < m.length; i++) m[i].removeAttribute('data-fugue-stat');
-  if (markedStack) markedStack.style.removeProperty('display');
-  if (markedDrag) markedDrag.style.removeProperty('display');
-  if (markedChat) markedChat.style.removeProperty('height');
+  if (markedStack) release(markedStack, 'display');
+  if (markedDrag) release(markedDrag, 'display');
+  if (markedChat) release(markedChat, 'height');
   markedStack = markedDrag = markedChat = null;
 }
 function syncBar() {
   if (!panelMode || !bar) return;
-  bar.style.display = PCOL ? 'none' : 'flex';  // the bar is the strip's one row, in its slot
+  if (PCOL || !container) { bar.style.display = 'none'; return; }
+  var r = container.getBoundingClientRect();
+  if (r.width <= 0 || r.height <= 0) { bar.style.display = 'none'; return; }
+  bar.style.display = 'flex';
+  bar.style.left = r.left + 'px';
+  bar.style.top = r.top + 'px';
+  bar.style.width = r.width + 'px';
 }
 function applyCollapse() {
   if (!markedStack) return false;
@@ -321,9 +366,9 @@ function applyCollapse() {
     force(markedDrag, 'display', 'none');
     force(markedChat, 'height', '100%');
   } else {
-    markedStack.style.removeProperty('display');
-    markedDrag.style.removeProperty('display');
-    markedChat.style.removeProperty('height');
+    release(markedStack, 'display');
+    release(markedDrag, 'display');
+    release(markedChat, 'height');
   }
   return true;
 }
@@ -349,10 +394,11 @@ function installPanel() {
   var stackOk = markStack(c);
   document.documentElement.classList.add('fugue-compact-panel');
   bar = buildBar();
-  bar.style.position = 'static';  // in the strip's own slot: one opaque row, no overlay arithmetic
-  bar.style.width = '100%';
+  bar.style.position = 'fixed';  // over the strip's one reserved row, outside every React node
   bar.style.zIndex = '2147482000';
-  c.appendChild(bar);
+  bar.style.left = '0';
+  bar.style.top = '0';
+  document.body.appendChild(bar);
   toggle.style.display = stackOk ? 'block' : 'none';
   showBtn = document.createElement('button');
   showBtn.type = 'button';
@@ -365,14 +411,60 @@ function installPanel() {
   showBtn.addEventListener('click', function (e) { e.preventDefault(); setPanelCollapsed(false, true); });
   document.body.appendChild(showBtn);
   refreshLabel();
-  observer = new MutationObserver(function () { schedule(); });
+  observer = new MutationObserver(onMutations);
   observer.observe(c, { childList: true, subtree: true, attributes: true, characterData: true });
+  observeMarks();
   window.addEventListener('resize', syncBar);
   panelTimer = setInterval(keepPanel, 1000);
   setPanelCollapsed(PCOL && stackOk, false);
   syncBar();
   sendDiag();
   return true;
+}
+// Our own bar and the styles we write are not page activity; anything else is.
+function onMutations(records) {
+  for (var i = 0; i < records.length; i++) {
+    var t = records[i].target;
+    if (bar && (t === bar || bar.contains(t))) continue;
+    schedule();
+    return;
+  }
+}
+// A re-render that overwrites a marked element's style is corrected at once, not up to a second later.
+function observeMarks() {
+  if (!observer) return;
+  var o = { attributes: true, attributeFilter: ['style'] };
+  if (markedStack) observer.observe(markedStack, o);
+  if (markedDrag) observer.observe(markedDrag, o);
+  if (markedChat) observer.observe(markedChat, o);
+}
+// Every second and on every page mutation: the page may drop the style element, re-render the strip, or reset a style.
+function keepPanel() {
+  if (!panelMode || !container) return;
+  var repaired = false;
+  if (!panelStyle || !document.documentElement.contains(panelStyle)) { ensureStyle(); repaired = true; }
+  layoutStrip(container);
+  if (bar && bar.parentNode !== document.body) { document.body.appendChild(bar); repaired = true; }
+  if (!markedStack || !document.documentElement.contains(markedStack)) {
+    markStack(container);
+    observeMarks();
+    if (toggle) toggle.style.display = markedStack ? 'block' : 'none';
+    repaired = true;
+  }
+  applyCollapse();
+  if (PCOL && !markedStack) setPanelCollapsed(false, true);
+  syncBar();
+  if (repaired) sendDiag();
+}
+function apply() {
+  ++applies;
+  scheduled = false;
+  if (!ON) { uninstall(); return; }
+  if (container && (!document.documentElement.contains(container) || !bar || !document.documentElement.contains(bar))) uninstall();
+  if (!container) { install(); return; }
+  if (tabsOf(container).length < MINTABS) { uninstall(); return; }
+  if (panelMode) keepPanel();
+  refreshLabel();
 }
 function install() {
   if (panelEl()) return installPanel();
@@ -391,36 +483,13 @@ function install() {
   observer.observe(c, { childList: true, subtree: true, attributes: true, characterData: true });
   return true;
 }
-// Every second and on every page mutation: the page may drop the style element, re-render the strip, or reset a style.
-function keepPanel() {
-  if (!panelMode || !container) return;
-  ensureStyle();
-  layoutStrip(container);
-  if (bar && bar.parentNode !== container) container.appendChild(bar);
-  if (!markedStack || !document.documentElement.contains(markedStack)) {
-    markStack(container);
-    if (toggle) toggle.style.display = markedStack ? 'block' : 'none';
-  }
-  applyCollapse();
-  if (PCOL && !markedStack) setPanelCollapsed(false, true);
-  syncBar();
-  if (++keepPanel.n % 5 === 0) sendDiag();
-}
-keepPanel.n = 0;
-function apply() {
-  scheduled = false;
-  if (!ON) { uninstall(); return; }
-  if (container && (!container.isConnected || !bar || !bar.isConnected)) uninstall();
-  if (!container) { install(); return; }
-  if (tabsOf(container).length < MINTABS) { uninstall(); return; }
-  if (panelMode) keepPanel();
-  refreshLabel();
-}
+
 function schedule() { if (scheduled) return; scheduled = true; setTimeout(apply, 60); }
 window.__fugueCompactTabs = function (on) { ON = !!on; schedule(); };
 window.__fugueCompactClose = function () { return closeList(); };
 window.__fugueCompactStatus = function (offered) { STAT = !!offered; if (toggle && !panelMode) toggle.style.display = STAT ? 'block' : 'none'; };
 window.__fugueCompactTabsState = function () { return { on: ON, installed: !!container, label: label ? label.textContent : '', toggle: !!toggle && toggle.style.display !== 'none' }; };
+window.__fugueCompactStats = function () { return { applies: applies, diags: diags }; };
 // Tabs are often created after load: watch the document until a strip shows up, then the strip itself.
 function start() {
   apply();

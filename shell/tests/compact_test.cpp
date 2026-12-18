@@ -511,10 +511,11 @@ function mk(n){ var b=document.createElement('div'); b.className='Button Button-
         const int statTopBefore = eval(pane, "Math.round(document.querySelector('.StatBackground').getBoundingClientRect().top)").toInt();
         eval(pane, statTabsCompactScript(true, false, false));
         QTRY_VERIFY_WITH_TIMEOUT(eval(pane, "!!document.getElementById('fugue-compact-tabs')").toBool(), 8000);
-        // the bar is the strip's own row (no overlay arithmetic); the tree differs only by marks, inline styles and that row
-        QVERIFY(eval(pane, "document.querySelector('.StatTabBackground > #fugue-compact-tabs') !== null").toBool());
-        QCOMPARE(eval(pane, "(function(){var r=document.getElementById('react-root').cloneNode(true); var b=r.querySelector('#fugue-compact-tabs'); if(b) b.remove(); r.querySelectorAll('[data-fugue-stat]').forEach(function(e){e.removeAttribute('data-fugue-stat')}); return r.outerHTML.replace(/ style=\"[^\"]*\"/g,'');})()").toString(), before);
+        // the bar is outside every React node, over the strip's one reserved row; the tree differs only by marks and styles
+        QVERIFY(eval(pane, "document.querySelector('body > #fugue-compact-tabs') !== null").toBool());
+        QCOMPARE(eval(pane, "document.getElementById('react-root').outerHTML.replace(/ data-fugue-stat=\"[a-z]+\"/g,'').replace(/ style=\"[^\"]*\"/g,'')").toString(), before);
         QVERIFY(eval(pane, "getComputedStyle(document.getElementById('fugue-compact-tabs')).backgroundColor.startsWith('rgb(')").toBool());  // opaque
+        QCOMPARE(eval(pane, "Math.round(document.getElementById('fugue-compact-tabs').getBoundingClientRect().top)").toInt(), 0);  // over the strip
         // its space is collapsed to the one bar row: no tab rows are kept, and the stat content moves up under the bar
         QCOMPARE(eval(pane, "document.querySelector('.StatTabBackground').offsetHeight").toInt(), 46);
         QCOMPARE(eval(pane, "getComputedStyle(document.querySelector('.StatTabBackground .Section')).display").toString(), QString("none"));
@@ -618,6 +619,59 @@ function mk(n){ var b=document.createElement('div'); b.className='Button Button-
         eval(pane, "document.getElementById('fugue-compact-style').remove()");
         QCOMPARE(eval(pane, "getComputedStyle(document.querySelector('.StatTabBackground .Section')).display").toString(), QString("none"));  // inline, not the sheet
         QTRY_VERIFY_WITH_TIMEOUT(eval(pane, "!!document.getElementById('fugue-compact-style')").toBool(), 4000);
+        delete pane;
+    }
+    // Idle: no 60 ms feedback loop from our own writes. The bar only changes with the page, and the diag only with a change.
+    void anIdlePanelSettles() {
+        QWidget host;
+        host.resize(380, 420);
+        host.show();
+        auto* pane = loadPage(&host, tguiPanelHtml());
+        pane->setGeometry(0, 0, 380, 420);
+        eval(pane, statTabsCompactScript(true));
+        QTRY_VERIFY_WITH_TIMEOUT(eval(pane, "!!document.getElementById('fugue-compact-tabs')").toBool(), 8000);
+        QTest::qWait(500);  // the install's own mutations are delivered first
+        const int a0 = eval(pane, "window.__fugueCompactStats().applies").toInt();
+        const int d0 = eval(pane, "window.__fugueCompactStats().diags").toInt();
+        QTest::qWait(3000);
+        const int a = eval(pane, "window.__fugueCompactStats().applies").toInt() - a0;
+        const int d = eval(pane, "window.__fugueCompactStats().diags").toInt() - d0;
+        QVERIFY2(a <= 3, qPrintable(QString("applies in 3 s: %1").arg(a)));
+        QVERIFY2(d <= 2, qPrintable(QString("diags in 3 s: %1").arg(d)));
+        delete pane;
+    }
+    // Off gives the strip back exactly as it was: every forced property is restored.
+    void turningItOffRestoresTheStrip() {
+        QWidget host;
+        host.resize(380, 420);
+        host.show();
+        auto* pane = loadPage(&host, tguiPanelHtml());
+        pane->setGeometry(0, 0, 380, 420);
+        const QString shape = "(function(){var s=document.querySelector('.StatTabBackground'), k=document.querySelector('.StatTabBackground .Section'); function st(e){var c=getComputedStyle(e); return [c.height,c.minHeight,c.maxHeight,c.overflow,c.padding,c.margin,c.border,c.display].join(';');} return st(s)+'|'+st(k);})()";
+        const QString beforeShape = eval(pane, shape).toString();
+        eval(pane, statTabsCompactScript(true));
+        QTRY_COMPARE_WITH_TIMEOUT(eval(pane, "document.querySelector('.StatTabBackground').offsetHeight").toInt(), 46, 8000);
+        eval(pane, "window.__fugueCompactTabs(false)");
+        QTRY_VERIFY_WITH_TIMEOUT(!eval(pane, "!!document.getElementById('fugue-compact-tabs')").toBool(), 4000);
+        QCOMPARE(eval(pane, shape).toString(), beforeShape);
+        QVERIFY(eval(pane, "getComputedStyle(document.querySelector('.StatTabBackground .Button')).display").toString() != "none");
+        delete pane;
+    }
+    // React may throw the strip's children away and make new ones: the bar stays, the new rows are hidden, the label follows.
+    void tabChildrenCanBeReplacedWhileTheBarIsThere() {
+        QWidget host;
+        host.resize(380, 420);
+        host.show();
+        auto* pane = loadPage(&host, tguiPanelHtml());
+        pane->setGeometry(0, 0, 380, 420);
+        eval(pane, statTabsCompactScript(true));
+        QTRY_VERIFY_WITH_TIMEOUT(eval(pane, "!!document.getElementById('fugue-compact-tabs')").toBool(), 8000);
+        eval(pane, "host.innerHTML=''; mk('Status'); mk('OOC'); mk('Preferences');");
+        QTRY_COMPARE_WITH_TIMEOUT(eval(pane, "document.querySelectorAll('.StatTabBackground .Button').length").toInt(), 3, 4000);
+        QTRY_COMPARE_WITH_TIMEOUT(eval(pane, "document.querySelector('.StatTabBackground .Button').getBoundingClientRect().height").toInt(), 0, 4000);
+        QCOMPARE(eval(pane, "document.querySelector('.StatTabBackground').offsetHeight").toInt(), 46);
+        QTRY_VERIFY_WITH_TIMEOUT(eval(pane, "document.querySelector('#fugue-compact-tabs button').textContent").toString().startsWith("Status"), 4000);
+        QVERIFY(eval(pane, "document.querySelector('body > #fugue-compact-tabs') !== null").toBool());  // the bar survived
         delete pane;
     }
     // Documentation screenshots of the synthetic tgui panel page (FUGUE_SHOT_DIR): folded strip, open list, stat part hidden.
