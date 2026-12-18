@@ -1522,6 +1522,7 @@ net::SessionEnding SessionWorker::runSession(net::Session& s, bool first, bool a
                         d.resDataFrames = rs.dataFrames;
                         d.resRetried = rs.declRetried;
                         d.resGaveUp = rs.declGaveUp;
+                        d.resXferTimeouts = rs.xferTimeouts;
                     }
                     d.resMissing = mapMissingResources.size();
                     shell::mapdiag::worker(d);

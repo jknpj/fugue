@@ -86,12 +86,13 @@ QStringList build(const State& s) {
                    .arg(w.resPending)
                    .arg(w.resMissing)
                    .arg(w.resUnverified);
-        out << QStringLiteral("resource wire: declared=%1 expired=%2 re-declared-late=%3 retried=%4 gave-up=%5 data-frames=%6 stored-bytes=%7 waiting-reads=%8")
+        out << QStringLiteral("resource wire: declared=%1 expired=%2 re-declared-late=%3 retried=%4 gave-up=%5 xfer-timeouts=%6 data-frames=%7 stored-bytes=%8 waiting-reads=%9")
                    .arg(w.resDeclared)
                    .arg(w.resExpired)
                    .arg(w.resSkipped)
                    .arg(w.resRetried)
                    .arg(w.resGaveUp)
+                   .arg(w.resXferTimeouts)
                    .arg(w.resDataFrames)
                    .arg(w.resBytes)
                    .arg(w.resWaiting);

@@ -50,6 +50,7 @@ struct ResourceStats {
         0;  // cached but nameless entries declared anyway (the offer is the only source of the name)
     uint64_t declRetried = 0;  // declarations re-sent after the batch was abandoned (expired, dropped or unverified)
     uint64_t declGaveUp = 0;   // ids whose declaration failed or went unanswered past the retry bound (no more retries)
+    uint64_t xferTimeouts = 0; // transfers dropped because no data frame arrived for kXferIdleMs
 };
 
 class ResourcePump {
@@ -111,14 +112,18 @@ private:
     struct Decl {
         uint32_t ordinal, id;
         bool urgent;
+        uint64_t gen = 0;  // the declaration lifecycle this queued/batched copy belongs to
     };
     // One declared id: its first ordinal, how many ResourceDeclare frames carried it, and whether it is waiting in declQ_
     // or gave up. Kept until the file is stored (or given up), so a read does not declare a file that is on its way.
+    // `gen` names this lifecycle: a copy left over from an earlier one (the file was stored and evicted, then declared
+    // again) is skipped by pump() and requeueUnstored() instead of being sent or re-queued a second time.
     struct DeclState {
         uint32_t ordinal = 0;
         int attempts = 0;
         bool queued = false;
         bool gaveUp = false;
+        uint64_t gen = 0;
     };
     // One ResourceDeclare frame. `answered`: a load_rsc offer was positionally guessed onto it (its bundle is
     // streaming); `expired`: past kDeclExpiryMs unanswered - it no longer holds a window slot, but it STAYS in order,
@@ -146,6 +151,7 @@ private:
     struct Xfer {
         Offer of;
         uint32_t total = 0;
+        uint64_t lastMs = 0;                   // when the offer or the last data frame arrived (inactivity timeout)
         std::map<uint32_t, Bytes> parts;       // packet number -> payload
         std::map<uint32_t, uint32_t> offsets;  // packet number -> byte offset
     };
@@ -185,6 +191,7 @@ private:
     std::map<uint32_t, std::string> params_;  // verified id -> the whole-file offer's params
     std::vector<uint32_t> repushed_;
     uint64_t repushCount_ = 0;
+    uint64_t declGen_ = 0;  // last DeclState::gen handed out
     int unverifiedLogged_ = 0;
 };
 

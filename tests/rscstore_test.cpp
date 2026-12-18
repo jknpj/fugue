@@ -473,7 +473,8 @@ private slots:
         QCOMPARE(r.count(C2S::ResourceDeclare), afterBurst + 1);
         QCOMPARE(le32(&r.sent.back().second[0]), 1096u);
         // Nothing verified in those three answers (their bytes were not files of the list): the 18 ids they had
-        // declared are re-queued rather than lost, so only the 128 burst ordinals are gone from the queue.
+        // declared are re-queued rather than lost (net zero), so the queue is short of the four urgent burst frames of
+        // 32 ordinals (128) that went out after the burst.
         QCOMPARE(r.p->queued(), size_t(9000 - 128));
     }
 
@@ -534,13 +535,21 @@ private slots:
             return v;
         };
         // A's offer arrives and its (big) bundle starts streaming; B = 8..15 is declared behind it
-        r.p->onFrame(offerFrame(0xA00, 2, 0, "resources", "##action=load_rsc"));
+        r.p->onFrame(offerFrame(0xA00, 3, 0, "resources", "##action=load_rsc"));
         QCOMPARE(r.count(C2S::ResourceDeclare), 2);
-        now += 31000;  // A is still streaming: B passes the expiry
-        r.p->tick();
+        const Bytes aBundle = r.bundleBytes(0xA00, recsOf(0));
+        const uint32_t half = uint32_t(aBundle.size() / 2);
+        const Bytes aHead(aBundle.begin(), aBundle.begin() + half), aTail(aBundle.begin() + half, aBundle.end());
+        r.p->onFrame(dataFrame(0xA00, 1, 3, 0, aHead));
+        // A keeps streaming (data every 11 s, so its transfer is not idle) while B passes the expiry.
+        for (int i = 0; i < 3; ++i) {
+            now += 11000;
+            r.p->tick();
+            r.p->onFrame(dataFrame(0xA00, 1, 3, 0, aHead));  // same packet: a keep-alive beat, not a conflict
+        }
         QCOMPARE(r.p->stats().declExpired, uint64_t(8));
         QCOMPARE(r.count(C2S::ResourceDeclare), 3);  // its slot is free: C = 16..23 goes out
-        r.p->onFrame(dataFrame(0xA00, 1, 2, 0, r.bundleBytes(0xA00, recsOf(0))));  // A lands
+        r.p->onFrame(dataFrame(0xA00, 2, 3, half, aTail));  // A lands
         r.serveBundle(0xB00, recsOf(8));  // DD answers B after all - late, not never
         r.serveBundle(0xC00, recsOf(16));
         QCOMPARE(r.p->stats().verified, uint64_t(24));
@@ -749,6 +758,60 @@ private slots:
         QVERIFY(!warm.p->readStored(resId(a), out));
         QCOMPARE(warm.p->stats().cacheRedeclared, uint64_t(1));
         QCOMPARE(warm.p->queued(), size_t(1));  // declared again, waiting for the window
+    }
+
+    // The server sends the offer and then stalls mid-transfer while the connection stays alive. No data frame for 15 s
+    // drops the transfer and re-declares the id at once, inside the same bounded retry (4 attempts, then given up).
+    void stalled_transfer_is_requeued_after_the_idle_timeout_then_given_up() {
+        QTemporaryDir td;
+        Rig r(td.path().toStdString() + "/rsc");
+        uint64_t now = 1000000;
+        r.p->setClockForTest([&now] { return now; });
+        Bytes a = bigFile(37);
+        uint32_t id = resId(a);
+        r.p->onResList(listOf({id}));
+        QCOMPARE(r.count(C2S::ResourceDeclare), 1);
+        Bytes body = encodeResource(a, id);
+        for (int attempt = 1; attempt <= 4; ++attempt) {
+            QCOMPARE(r.count(C2S::ResourceDeclare), attempt);
+            r.p->onFrame(offerFrame(id, 2, uint32_t(body.size()), "a.dmi", "##action=load_rsc"));
+            QCOMPARE(r.p->stats().offers, uint64_t(attempt));
+            now += 15000;
+            r.p->tick();  // exactly 15 s of silence: not yet
+            QCOMPARE(r.p->stats().xferTimeouts, uint64_t(attempt - 1));
+            QCOMPARE(r.count(C2S::ResourceDeclare), attempt);
+            now += 1000;
+            r.p->tick();
+            QCOMPARE(r.p->stats().xferTimeouts, uint64_t(attempt));
+        }
+        // The fourth timeout gave up instead of sending a fifth declaration.
+        QCOMPARE(r.count(C2S::ResourceDeclare), 4);
+        QCOMPARE(r.p->stats().declGaveUp, uint64_t(1));
+        QCOMPARE(r.p->pending(), size_t(0));
+        for (int i = 0; i < 60; ++i) { now += 1000; r.p->tick(); }
+        QCOMPARE(r.count(C2S::ResourceDeclare), 4);
+        Bytes out;
+        QVERIFY(!r.p->readStored(id, out));
+    }
+
+    // A verified file the store cannot write (the store directory is unusable) is not counted as stored: its
+    // declaration is re-queued instead of left waiting for bytes that already arrived.
+    void failed_store_put_requeues_the_id() {
+        QTemporaryDir td;
+        const std::string blocker = td.path().toStdString() + "/notadir";
+        { std::ofstream(blocker) << "x"; }
+        Rig r(blocker + "/rsc");  // the store cannot be created under a regular file: every put fails
+        uint64_t now = 1000000;
+        r.p->setClockForTest([&now] { return now; });
+        Bytes a = bigFile(38);
+        uint32_t id = resId(a);
+        r.p->onResList(listOf({id}));
+        QCOMPARE(r.count(C2S::ResourceDeclare), 1);
+        r.serve(a, "a.dmi");
+        QCOMPARE(r.p->stats().verified, uint64_t(0));   // put failed, so not stored
+        QCOMPARE(r.p->stats().unverified, uint64_t(0)); // the bytes were right
+        QCOMPARE(r.count(C2S::ResourceDeclare), 2);     // the id is declared again
+        QCOMPARE(r.p->pending(), size_t(1));
     }
     void corrupted_cache_entry_falls_back_to_the_wire() {
         QTemporaryDir td;
