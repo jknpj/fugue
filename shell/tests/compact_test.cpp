@@ -640,6 +640,20 @@ function mk(n){ var b=document.createElement('div'); b.className='Button Button-
         QVERIFY2(d <= 2, qPrintable(QString("diags in 3 s: %1").arg(d)));
         delete pane;
     }
+    // The page's own inline styles are not ours to strip: a React-set height on the chat survives the keepPanel passes.
+    void releaseLeavesThePagesOwnInlineStyles() {
+        QWidget host;
+        host.resize(380, 420);
+        host.show();
+        auto* pane = loadPage(&host, tguiPanelHtml());
+        pane->setGeometry(0, 0, 380, 420);
+        eval(pane, statTabsCompactScript(true));
+        QTRY_VERIFY_WITH_TIMEOUT(eval(pane, "!!document.getElementById('fugue-compact-tabs')").toBool(), 8000);
+        eval(pane, "document.getElementById('chatstack').style.height='123px'");
+        QTest::qWait(2500);  // several keepPanel ticks
+        QCOMPARE(eval(pane, "document.getElementById('chatstack').style.height").toString(), QString("123px"));
+        delete pane;
+    }
     // Off gives the strip back exactly as it was: every forced property is restored.
     void turningItOffRestoresTheStrip() {
         QWidget host;

@@ -256,6 +256,7 @@ function uninstall() {
     if (panelTimer) { clearInterval(panelTimer); panelTimer = null; }
     if (diagTimer) { clearTimeout(diagTimer); diagTimer = null; }
     window.removeEventListener('resize', syncBar);
+    window.removeEventListener('scroll', syncBar, { capture: true });
     if (panelStyle && panelStyle.parentNode) panelStyle.parentNode.removeChild(panelStyle);
     panelStyle = null;
     panelMode = false;
@@ -302,7 +303,7 @@ function release(el, prop) {
     forced.splice(i, 1);
     return;
   }
-  if (el) el.style.removeProperty(prop);
+  // No record: the page's own inline style is left alone (React may have set it).
 }
 function restoreForced() {
   for (var i = forced.length - 1; i >= 0; i--) {
@@ -415,6 +416,7 @@ function installPanel() {
   observer.observe(c, { childList: true, subtree: true, attributes: true, characterData: true });
   observeMarks();
   window.addEventListener('resize', syncBar);
+  window.addEventListener('scroll', syncBar, { capture: true, passive: true });  // a scrolled strip moves
   panelTimer = setInterval(keepPanel, 1000);
   setPanelCollapsed(PCOL && stackOk, false);
   syncBar();
