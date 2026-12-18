@@ -112,7 +112,28 @@ private slots:
         QVERIFY(!g.consumeQuit(1100, false, ".quit"));  // the player typed it: exits
         QVERIFY(g.consumeQuit(1200, true, ".quit"));    // the page's own is still covered
     }
-    void quitGuard_windowAndOtherCommands() {
+    void quitGuard_onlyTheSamePageAndGeneration() {
+        RedirectQuitGuard g;
+        g.worldLinkFollowed(1000, "redir", 4);
+        QVERIFY(!g.consumeQuit(1100, true, ".quit", "other", 4));  // another page: exits
+        QVERIFY(!g.consumeQuit(1150, true, ".quit", "redir", 5));  // the new world's page of the same name: exits
+        g.worldLinkFollowed(2000, "redir", 4);
+        QVERIFY(g.consumeQuit(2100, true, ".quit", "redir", 4));   // the page that linked
+        QVERIFY(!g.consumeQuit(2200, true, ".quit", "redir", 4));  // once
+    }
+    void quitGuard_otherPageDoesNotSpendTheCover() {
+        RedirectQuitGuard g;
+        g.worldLinkFollowed(1000, "redir", 4);
+        QVERIFY(!g.consumeQuit(1100, true, ".quit", "other", 4));
+        QVERIFY(g.consumeQuit(1200, true, ".quit", "redir", 4));
+    }
+    void limiter_fiveLinksPerMinute() {
+        RedirectLimiter l;
+        for (int i = 0; i < 5; i++) QVERIFY(l.allow(1000 + i * 100));
+        QVERIFY(!l.allow(2000));                                     // the sixth within 60 s is refused
+        QVERIFY(!l.allow(1000 + RedirectLimiter::kWindowMs - 1));    // still inside the window of the first
+        QVERIFY(l.allow(1000 + RedirectLimiter::kWindowMs));         // the first has aged out
+    }    void quitGuard_windowAndOtherCommands() {
         RedirectQuitGuard g;
         g.worldLinkFollowed(1000);
         QVERIFY(!g.consumeQuit(1000 + RedirectQuitGuard::kWindowMs + 1, true, ".quit"));  // too late: exits

@@ -510,8 +510,9 @@ QString androidDiagPreviousRunReason() {
 }
 
 namespace {
-QMutex g_knownMutex;
-QStringList g_knownAccounts;
+// Never destroyed (like audio/note.cpp): a late caller during static destruction must not lock a dead mutex.
+QMutex& g_knownMutex = *new QMutex;
+QStringList& g_knownAccounts = *new QStringList;
 }  // namespace
 
 void androidDiagAddKnownAccount(const QString& account) {

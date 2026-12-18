@@ -25,6 +25,7 @@
 #include "net/input.h"
 #include "net/reconnect.h"
 #include "net/session.h"
+#include "pager/connectlink.h"
 #include "shell/browsestore.h"
 #include "shell/mapmetrics.h"
 #include "shell/mapmailbox.h"
@@ -41,6 +42,8 @@ public:
     // FUGUE_RECORD_DIR's recorder (model/recorder.h), or null. Its markers may be written from any thread.
     fugue::model::Recorder* recorder() const { return rec_.get(); }
     void requestStop() { stop_ = true; }
+    // Counts sessions started (every connect, reconnect and join); a page's content is stamped with it.
+    uint64_t sessionGeneration() const { return sessionGen_; }
     // Ends the current session and connects again (DreamSeeker's .reconnect, Client > Reconnect). Thread-safe.
     void requestReconnect() { reconnect_ = true; }
     // Ends the current session and joins hostPort ("host:port", pager::parseConnectLink) in this window, the way a
@@ -207,6 +210,8 @@ private:
     std::shared_ptr<fugue::shell::MapRoutes> mapRoutes_;
     std::atomic<bool> stop_{false};
     std::atomic<bool> reconnect_{false};
+    std::atomic<uint64_t> sessionGen_{0};
+    fugue::pager::RedirectLimiter pushedLinks_;  // a pushed link() is followed at most 5 times a minute; session thread only
     std::string linkTarget_;            // host:port a link() asked to join; session thread only
     std::string linkParams_;            // its connect params (a secret: never logged); session thread only
     std::mutex joinMu_;                 // requestWorldJoin's hand-over to the session thread

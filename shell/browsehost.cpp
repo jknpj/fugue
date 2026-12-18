@@ -1249,7 +1249,7 @@ void BrowseHost::applyPopupProps(Slot& s, const QString& prop, const QString& va
     }
 }
 
-QString BrowseHost::applyWinset(BrowserPane*, const model::ByondUrl& u) {
+QString BrowseHost::applyWinset(BrowserPane* from, const model::ByondUrl& u) {
     QString id = QString::fromStdString(u.get("id"));
     for (const auto& kv : u.params) {
         QString k = QString::fromStdString(kv.first), v = QString::fromStdString(kv.second);
@@ -1267,6 +1267,7 @@ QString BrowseHost::applyWinset(BrowserPane*, const model::ByondUrl& u) {
         }
         if (prop == "command") {
             LOGB("winset command=%s\n", v.left(120).toUtf8().constData());
+            emit pageSource(from ? from->name : QString());
             emit commandRequested(v);
             continue;
         }
@@ -1372,6 +1373,7 @@ QString BrowseHost::handleCall(BrowserPane* from, const model::ByondUrl& u) {
         js = jsCallback(cb, ret);
     } else if (u.path.find_first_of(".:") != std::string::npos) {
         LOGB("page link to another world: %s\n", pager::redactSecretParams(u.raw).substr(0, 200).c_str());
+        emit pageSource(from ? from->name : QString());
         emit worldLink(QString::fromStdString(u.raw));
     } else {
         QString sig = QString::fromStdString(u.path);

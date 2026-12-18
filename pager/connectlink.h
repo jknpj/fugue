@@ -46,18 +46,39 @@ inline std::string redactSecretParams(std::string_view text) {
 bool isQuitCommand(std::string_view command);
 
 // A page that follows a world link then sends `.quit` to close its own old session; with the join happening in this
-// window the quit must not end the app. Rule: a `.quit` a PAGE sent (winset command=...) within kWindowMs after a world
-// link was followed is consumed, once. A typed or macro `.quit`, a server-sent one, a second one, and one outside the
-// window all quit as usual.
+// window the quit must not end the app. Rule: a `.quit` that the SAME PAGE sent (winset command=...) within kWindowMs
+// after it followed a world link is consumed, once. "Same page" = its name and the session generation its content came
+// from, so a page the new world shows under the same name (a newer generation) is never covered. A typed or macro
+// `.quit`, a server-sent one, another page's, a second one, and one outside the window all quit as usual.
 class RedirectQuitGuard {
 public:
     static constexpr int64_t kWindowMs = 5000;
-    void worldLinkFollowed(int64_t nowMs) { armedAt_ = nowMs; }
+    void worldLinkFollowed(int64_t nowMs, const std::string& page = {}, uint64_t pageGeneration = 0) {
+        armedAt_ = nowMs;
+        page_ = page;
+        generation_ = pageGeneration;
+    }
     // fromPage: the command came out of a page's winset. True = swallow it.
-    bool consumeQuit(int64_t nowMs, bool fromPage, std::string_view command);
+    bool consumeQuit(int64_t nowMs, bool fromPage, std::string_view command, const std::string& page = {},
+                     uint64_t pageGeneration = 0);
 
 private:
     int64_t armedAt_ = -1;  // -1: no link followed (or the quit it covers was used)
+    std::string page_;
+    uint64_t generation_ = 0;
 };
 
+// At most `max` followed world links per `windowMs`: worlds that link to each other, or a page that clicks by itself,
+// cannot make the client hop forever.
+class RedirectLimiter {
+public:
+    static constexpr int kMax = 5;
+    static constexpr int64_t kWindowMs = 60000;
+    // True and counted when the link may be followed.
+    bool allow(int64_t nowMs);
+
+private:
+    int64_t stamps_[kMax] = {};
+    int n_ = 0;
+};
 }  // namespace fugue::pager

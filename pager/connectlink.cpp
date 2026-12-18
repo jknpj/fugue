@@ -39,11 +39,23 @@ bool isQuitCommand(std::string_view c) {
     return true;
 }
 
-bool RedirectQuitGuard::consumeQuit(int64_t nowMs, bool fromPage, std::string_view command) {
+bool RedirectQuitGuard::consumeQuit(int64_t nowMs, bool fromPage, std::string_view command, const std::string& page,
+                                    uint64_t pageGeneration) {
     if (!fromPage || !isQuitCommand(command)) return false;
     const bool inWindow = armedAt_ >= 0 && nowMs >= armedAt_ && nowMs - armedAt_ <= kWindowMs;
-    armedAt_ = -1;  // used, or too late to matter
-    return inWindow;
+    const bool same = page == page_ && pageGeneration == generation_;
+    if (same) armedAt_ = -1;  // used (a quit from another page leaves the cover for the page that linked)
+    else if (!inWindow) armedAt_ = -1;
+    return inWindow && same;
 }
 
+bool RedirectLimiter::allow(int64_t nowMs) {
+    int keep = 0;
+    for (int i = 0; i < n_; i++)
+        if (nowMs - stamps_[i] < kWindowMs && nowMs >= stamps_[i]) stamps_[keep++] = stamps_[i];
+    n_ = keep;
+    if (n_ >= kMax) return false;
+    stamps_[n_++] = nowMs;
+    return true;
+}
 }  // namespace fugue::pager

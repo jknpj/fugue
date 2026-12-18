@@ -221,6 +221,7 @@ SkinWindow::SkinWindow(QWidget* parent) : QWidget(parent), live_(std::make_share
     host_->setChatBacklog([this] { return chat_; });
     connect(host_, &BrowseHost::byondLink, this, &SkinWindow::byondLink);
     connect(host_, &BrowseHost::worldLink, this, &SkinWindow::worldLink);
+    connect(host_, &BrowseHost::pageSource, this, &SkinWindow::pageSource);
     // A page's winset command=... runs as if typed; pageCommand (emitted first, same thread) tells the app it was a page's.
     connect(host_, &BrowseHost::commandRequested, this, [this](const QString& c) {
         emit pageCommand(c);

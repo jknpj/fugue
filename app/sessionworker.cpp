@@ -145,25 +145,48 @@ void SessionWorker::run() {
     auto log = [](const std::string& m) { std::fprintf(stderr, "[session] %s\n", m.c_str()); };
     std::unique_ptr<net::Session> s;
     bool sameConnection = false, viaLink = false;
+    // A page's world link (the GUI thread) joins like a pushed link(): moves the request to linkTarget_/linkParams_.
+    auto takeJoin = [&] {
+        std::lock_guard<std::mutex> g(joinMu_);
+        if (joinTarget_.empty()) return false;
+        linkTarget_ = std::move(joinTarget_);
+        linkParams_ = std::move(joinParams_);
+        joinTarget_.clear();
+        joinParams_.clear();
+        return true;
+    };
+    // Points cfg_ at linkTarget_ with its params for the next Session.
+    auto applyLink = [&] {
+        const size_t colon = linkTarget_.rfind(':');
+        const std::string host = linkTarget_.substr(0, colon);
+        const uint16_t port = uint16_t(std::atoi(linkTarget_.c_str() + colon + 1));
+        linkTarget_.clear();
+        cfg_.connectParams = std::move(linkParams_);  // the new Session's Login carries them (net/session.h)
+        linkParams_.clear();
+        std::fprintf(stderr, "[session] world redirect -> %s:%u (params %s)\n", host.c_str(), unsigned(port),
+                     cfg_.connectParams.empty() ? "none" : "redacted");
+        if (host != cfg_.host || port != cfg_.port) {
+            cfg_.host = host;
+            cfg_.port = port;
+            std::lock_guard<std::mutex> g(verbsMu_);
+            verbSnap_.reset();  // the old world's verbs, until the new world's Verb entries
+            emit worldAddress(QString::fromStdString(host), port);
+        }
+    };
     for (bool first = true;; first = false) {
         reconnect_ = false;
-        {
-            std::lock_guard<std::mutex> g(joinMu_);
-            if (!joinTarget_.empty()) reconnect_ = true;  // a join asked for between two sessions: this one ends at once
+        // A join asked for between two sessions (the retry wait, or after a failed or closed one) goes straight to the
+        // target: no Session, and no login, to the old world first.
+        if (takeJoin()) {
+            applyLink();
+            viaLink = true;
+            sameConnection = false;
+            if (s) s->close();
         }
         if (!sameConnection) s = std::make_unique<net::Session>(cfg_, log);
         const auto started = std::chrono::steady_clock::now();
         net::SessionEnding e = runSession(*s, first, sameConnection);
-        {
-            std::lock_guard<std::mutex> g(joinMu_);  // a page's world link (the GUI thread) joins like a pushed link()
-            if (!joinTarget_.empty()) {
-                linkTarget_ = std::move(joinTarget_);
-                linkParams_ = std::move(joinParams_);
-                joinTarget_.clear();
-                joinParams_.clear();
-                reconnect_ = true;
-            }
-        }
+        if (takeJoin()) reconnect_ = true;
 
         if (live_)
             for (const auto& name : live_->clearRuntimeBrowsers()) {
@@ -186,21 +209,7 @@ void SessionWorker::run() {
                 std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started)
                     .count();
             step.delayMs = int(std::max<int64_t>(0, 1000 - age));
-            const size_t colon = linkTarget_.rfind(':');
-            const std::string host = linkTarget_.substr(0, colon);
-            const uint16_t port = uint16_t(std::atoi(linkTarget_.c_str() + colon + 1));
-            linkTarget_.clear();
-            cfg_.connectParams = std::move(linkParams_);  // the new Session's Login carries them (net/session.h)
-            linkParams_.clear();
-            std::fprintf(stderr, "[session] world redirect -> %s:%u (params %s)\n", host.c_str(), unsigned(port),
-                         cfg_.connectParams.empty() ? "none" : "redacted");
-            if (host != cfg_.host || port != cfg_.port) {
-                cfg_.host = host;
-                cfg_.port = port;
-                std::lock_guard<std::mutex> g(verbsMu_);
-                verbSnap_.reset();  // the old world's verbs, until the new world's Verb entries
-                emit worldAddress(QString::fromStdString(host), port);
-            }
+            applyLink();
         }
         sameConnection = step.sameConnection;
         if (!sameConnection) s->close();
@@ -235,6 +244,7 @@ void SessionWorker::noteSessionEnd(const std::string& line) {
 
 net::SessionEnding SessionWorker::runSession(net::Session& s, bool first, bool afterReboot) {
     ++mapSession_;
+    ++sessionGen_;
     ++mapMenuToken_;
     struct MapChoice {
         model::HitTarget hit;
@@ -585,7 +595,9 @@ net::SessionEnding SessionWorker::runSession(net::Session& s, bool first, bool a
                     std::optional<pager::ConnectLink> t = pager::parseConnectLink(lf.url, &why);
                     std::fprintf(stderr, "[link] world %s: %s\n", pager::redactSecretParams(lf.url).substr(0, 200).c_str(),
                                  t ? ("joining " + t->hostPort + " in this window").c_str() : why.c_str());
-                    if (!t) {
+                    if (t && !pushedLinks_.allow(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count())) {
+                        emit localOutput(QString("Link not followed: too many world links in a minute."));
+                    } else if (!t) {
                         emit localOutput(QString::fromStdString("Link not followed: " + why));
                     } else {
                         linkTarget_ = t->hostPort;
@@ -1264,7 +1276,7 @@ net::SessionEnding SessionWorker::runSession(net::Session& s, bool first, bool a
                 }
             } else if (auto* tj = std::get_if<TopicJob>(&j)) {
                 bool ok = s.sendInput(C2S::Topic, proto::enc::encodeTopic(tj->href));
-                std::fprintf(stderr, "[input] topic %s %s\n", tj->href.substr(0, 120).c_str(),
+                std::fprintf(stderr, "[input] topic %s %s\n", pager::redactSecretParams(tj->href).substr(0, 120).c_str(),
                              ok ? "sent" : "NOT SENT");
             }
         }

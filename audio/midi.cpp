@@ -40,7 +40,8 @@ constexpr int kSynthVoices = 48;  // per synth instance
 constexpr size_t kChunk = 512;    // frames per render call
 constexpr int kFontRetryMaxMs = 30000;
 
-std::mutex gProviderMu;  // guards the provider and the font state below
+// Never destroyed: voices close on the mixer thread, which can outlive static destruction at exit.
+std::mutex& gProviderMu = *new std::mutex;  // guards the provider and the font state below
 MidiSoundfontProvider gProvider;
 tsf* gFont = nullptr;  // master: never rendered on, only copied
 int gFails = 0;        // failed load attempts so far
@@ -56,7 +57,7 @@ int64_t nowMs() {
 
 // tsf_copy / tsf_close bump a shared, non-atomic reference count, and voices are closed on the mixer thread while the
 // MIDI worker copies, so every copy and close goes through one lock.
-std::mutex gRefMu;
+std::mutex& gRefMu = *new std::mutex;  // never destroyed, see gProviderMu
 
 struct TsfDeleter {
     void operator()(tsf* f) const {

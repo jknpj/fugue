@@ -77,6 +77,7 @@
 #include "pager/worldlink.h"
 #include "pager/connectlink.h"
 #include <QElapsedTimer>
+#include <map>
 #include <optional>
 #include <set>
 #include <string>
@@ -647,15 +648,13 @@ int clientMain(int argc, char** argv) {  // called by app/launcher.cpp's main() 
 #endif
         if (!err.isEmpty()) QTimer::singleShot(0, &app, [&] { app.exit(3); });
     });
-    // The join a link started (a page's, or a pushed link()) could not connect: the same error UI as a failed first login.
+    // The join a link started (a page's, or a pushed link()) could not connect.
     QObject::connect(&worker, &SessionWorker::worldJoinFailed, &win, [&](const QString& hostPort, const QString& why) {
         std::fprintf(stderr, "[app] world join to %s failed: %s\n", hostPort.toUtf8().constData(), why.toUtf8().constData());
-#ifdef Q_OS_ANDROID
-        win.appendChat(QStringList{"<font color=\"red\">Connection failed: " + why.toHtmlEscaped() + "</font>"});
-        QMessageBox::warning(&win, QStringLiteral("Connection failed"),
-                             QStringLiteral("Could not connect to %1:\n\n%2").arg(hostPort, why));
-        QTimer::singleShot(0, &app, [&] { app.exit(3); });
-#endif  // desktop keeps its output-line message and its window, as before
+        // Never quits: the window stays with the error in chat, and .reconnect / Client > Reconnect stay available (as
+        // for a pushed link() that failed before). Only a failed FIRST login ends the app (loggedIn, above).
+        win.appendChat(QStringList{"<font color=\"red\">Connection to " + hostPort.toHtmlEscaped() + " failed: " +
+                                   why.toHtmlEscaped() + ". Use Reconnect to try again.</font>"});
     });
 #ifdef Q_OS_ANDROID
     quint64 androidChatSignalCount = 0;
@@ -820,10 +819,20 @@ int clientMain(int argc, char** argv) {  // called by app/launcher.cpp's main() 
     redirectClock.start();
     fugue::pager::RedirectQuitGuard redirectGuard;
     bool commandFromPage = false;
+    fugue::pager::RedirectLimiter redirectLimiter;  // at most 5 followed world links a minute
+    QString lastPageSource;                          // the page that sent the world link / command being handled
+    std::map<QString, quint64> pageGeneration;       // page (window) name -> the session generation its content came from
+    QObject::connect(&win, &fugue::shell::SkinWindow::pageSource, &win, [&](const QString& page) { lastPageSource = page; });
+    QObject::connect(&worker, &SessionWorker::browseHtml, &win,
+                     [&](const QString& name, const QString&, const QString&, quint64) {
+                         pageGeneration[name] = worker.sessionGeneration();
+                     });
     QObject::connect(&win, &fugue::shell::SkinWindow::pageCommand, &win, [&](const QString&) { commandFromPage = true; });
     QObject::connect(&win, &fugue::shell::SkinWindow::commandEntered, &win, [&](const QString& t) {
         const bool fromPage = std::exchange(commandFromPage, false);
-        if (redirectGuard.consumeQuit(redirectClock.elapsed(), fromPage, t.toStdString())) {
+        const QString src = lastPageSource;
+        if (redirectGuard.consumeQuit(redirectClock.elapsed(), fromPage, t.toStdString(), src.toStdString(),
+                                      pageGeneration.count(src) ? pageGeneration[src] : 0)) {
             std::fprintf(stderr, "[app] INPUT \"%s\" from a page right after a world link: consumed by the redirect\n",
                          t.toUtf8().constData());
             return;
@@ -873,7 +882,13 @@ int clientMain(int argc, char** argv) {  // called by app/launcher.cpp's main() 
             }
             std::fprintf(stderr, "[app] world redirect -> %s (params %s)\n", link->hostPort.c_str(),
                          link->params.empty() ? "none" : "redacted");
-            redirectGuard.worldLinkFollowed(redirectClock.elapsed());
+            if (!redirectLimiter.allow(redirectClock.elapsed())) {
+                std::fprintf(stderr, "[app] world link refused: more than %d followed in a minute\n", fugue::pager::RedirectLimiter::kMax);
+                win.appendChat(QStringList{"<font color=\"red\">Link not followed: too many world links in a minute.</font>"});
+                return;
+            }
+            redirectGuard.worldLinkFollowed(redirectClock.elapsed(), lastPageSource.toStdString(),
+                                            pageGeneration.count(lastPageSource) ? pageGeneration[lastPageSource] : 0);
             worker.requestWorldJoin(link->hostPort, link->params);
             return;
         }
@@ -939,7 +954,11 @@ int clientMain(int argc, char** argv) {  // called by app/launcher.cpp's main() 
 #ifdef Q_OS_ANDROID
         // Defense in depth: a server-supplied file:// URL would be handed to the app's FileProvider-backed viewer intent.
         if (QUrl(u, QUrl::TolerantMode).isLocalFile() || u.startsWith(QLatin1String("file:"), Qt::CaseInsensitive)) {
-            std::fprintf(stderr, "[app] refused file:// external link %s\n", u.left(120).toUtf8().constData());
+            std::fprintf(stderr, "[app] refused file:// external link %s\n",
+                         QString::fromStdString(fugue::pager::redactSecretParams(u.toStdString()))
+                             .left(120)
+                             .toUtf8()
+                             .constData());
             win.appendChat({QStringLiteral("<font color=\"red\">Blocked: this server tried to open a local file.</font>")});
             return;
         }
@@ -947,7 +966,11 @@ int clientMain(int argc, char** argv) {  // called by app/launcher.cpp's main() 
         (void)win;
 #endif
         if (!QDesktopServices::openUrl(QUrl(u, QUrl::TolerantMode)))
-            std::fprintf(stderr, "[app] no handler opened %s\n", u.left(200).toUtf8().constData());
+            std::fprintf(stderr, "[app] no handler opened %s\n",
+                         QString::fromStdString(fugue::pager::redactSecretParams(u.toStdString()))
+                             .left(200)
+                             .toUtf8()
+                             .constData());
     });
     QObject::connect(&filt, &fugue::shell::FocusFilter::macroFired, &win,
                      [&](const QString& k, const QString& c, bool up) {
