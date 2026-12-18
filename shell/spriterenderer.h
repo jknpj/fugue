@@ -1,5 +1,6 @@
 // QRhi sprite resources are GUI-thread-only; the source draw list is immutable.
 #pragma once
+#include <QString>
 #include "shell/mapsprite.h"
 #include "shell/surfaceplan.h"
 #include "shell/compositionmetrics.h"
@@ -46,6 +47,13 @@ public:
         uint64_t candidatePasses = 0, reachablePasses = 0;
         QSize sourceSize;
         double prepareMs = 0;
+        // Whole-run draw-side failures (map diagnostics, shell/mapdiag.h). A failed record() ends the whole preparation, so
+        // the sprites after it in draw order are not drawn: say which resource failed.
+        uint64_t recordAborts = 0, textureFailures = 0, pipelineFailures = 0, bindingFailures = 0, surfaceFailures = 0;
+        uint64_t texturesLive = 0, textureBytes = 0;
+        int maxTexture = 0;
+        QSize largestTexture;
+        QString lastAbort;  // "texture 64x64 plane=-1 kind=0", ...
     };
     Stats takeStats();
 

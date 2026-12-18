@@ -300,6 +300,7 @@ if(TARGET browse_test)
   set_tests_properties(shell_browse shell_browse_dock shell_browse_runtime PROPERTIES LABELS portable)
 endif()
 fugue_shell_test(shell_recipefiler recipefiler_test)  # browse_rsc runtime icons (DDMI recipes) filed for pages as PNG
+fugue_shell_test(shell_mapdiag  mapdiag_test)      # live-map diagnostics: snapshot content, change/heartbeat throttle, persisted last snapshot
 fugue_shell_test(shell_prompt   prompt_test)      # alert()/input() PromptHost, the INFO control's StatPanelWidget, paste in every key-taking widget
 if(TARGET prompt_test AND NOT WIN32 AND NOT APPLE)
   target_compile_definitions(prompt_test PRIVATE FUGUE_TEST_X11_PRIMARY_SELECTION=1)

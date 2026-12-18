@@ -2,6 +2,7 @@
 #include "app/inboxadmit.h"
 #include "net/textmacro.h"
 #include "app/mapframeclock.h"
+#include "shell/mapdiag.h"
 #include "shell/turfmap.h"
 #include "shell/entitymap.h"
 #include "shell/mapmenu.h"
@@ -308,6 +309,7 @@ net::SessionEnding SessionWorker::runSession(net::Session& s, bool first, bool a
                 emit mapFrameAvailable();
             }
     shell::MapVisibility mapVisibility;
+    std::set<uint32_t> mapMissingResources;  // icon files the map asked for and the store lacked, when last asked (mapdiag)
     const auto traceSelector = qgetenv("FUGUE_ATOM_TRACE");
     auto atomTrace = traceSelector.isEmpty()
                          ? std::optional<shell::AtomTrace>{}
@@ -1432,12 +1434,16 @@ net::SessionEnding SessionWorker::runSession(net::Session& s, bool first, bool a
                 Bytes data;
                 if (!s.resources().readStored(id, data)) {
                     rscWanted.push_back(id);
+                    mapMissingResources.insert(id);
                     return false;
                 }
+                mapMissingResources.erase(id);
                 bytes = QByteArray(reinterpret_cast<const char*>(data.data()), qsizetype(data.size()));
                 return true;
             };
-            if (mapPace.wanted(mapInputs, renderNs, mapMailbox_ && mapMailbox_->inFlight())) {
+            const bool paceWanted = mapPace.wanted(mapInputs, renderNs, mapMailbox_ && mapMailbox_->inFlight());
+            if (!paceWanted) shell::mapdiag::noteSkipped();
+            if (paceWanted) {
                 auto map = turfMap.prepare(w, readMapResource, renderNs, false, entityMap.hudMargins());
                 // Admission domain is the tiles the presented source rectangle actually shows,
                 // which a glide can extend one tile beyond the eye-centred nominal view.
@@ -1476,6 +1482,33 @@ net::SessionEnding SessionWorker::runSession(net::Session& s, bool first, bool a
                 mapPace.prepared(
                     mapInputs, std::min(turfMap.nextChangeNs(), entityMap.nextChangeNs()), changed,
                     entityMap.incomplete() || (map.geometry.visibility && map.geometry.visibility->deferredCells));
+                {   // Live-map diagnostics (shell/mapdiag.h): what this scene holds and what it still lacks.
+                    shell::mapdiag::WorkerState d;
+                    d.scene = shell::mapdiag::summarize(sprites);
+                    d.haveEye = w.haveEye;
+                    d.eyeX = w.eyeX;
+                    d.eyeY = w.eyeY;
+                    d.eyeZ = w.viewZ;
+                    d.sight = w.sight;
+                    d.seeInvisible = w.seeInvisible;
+                    d.seeInDark = w.seeInDark;
+                    d.entityIcons = entityMap.iconCache().census();
+                    d.turfIcons = turfMap.iconCache().census();
+                    d.entityDeferred = entityMap.deferredWork();
+                    d.iconsUnfinished = entityMap.iconCache().unfinished() || turfMap.iconCache().unfinished();
+                    d.visibilityDeferred = map.geometry.visibility && map.geometry.visibility->deferredCells;
+                    if (mapMetrics_) {
+                        const auto totals = mapMetrics_->totals();
+                        d.composed = totals.composed;
+                        d.published = totals.published;
+                    }
+                    d.resList = s.resources().listSize();
+                    d.resStored = s.resources().storedCount();
+                    d.resPending = s.resources().pending();
+                    d.resUnverified = s.resources().stats().unverified;
+                    d.resMissing = mapMissingResources.size();
+                    shell::mapdiag::worker(d);
+                }
                 if (changed) {
                     lastMapFrame = map;
                     lastSprites = sprites;

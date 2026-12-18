@@ -1,5 +1,6 @@
 #include "shell/gpubackend.h"
 #include "shell/mapwidget.h"
+#include "shell/mapdiag.h"
 #include "shell/spriterenderer.h"
 #ifdef Q_OS_ANDROID
 #include "app/androiddiag.h"
@@ -212,6 +213,28 @@ void MapWidget::refreshMetrics() {
     const auto s = metrics_->snapshot();  // consume windows even while the overlay is hidden
     static const bool traceFrames = std::getenv("FUGUE_FRAME_TRACE") != nullptr;
     const auto plan = spriteRenderer_ ? spriteRenderer_->takeStats() : SpriteRenderer::Stats{};
+    if (defaultMap_ && isVisible()) {  // the live-map diagnostics: what was submitted and drawn (shell/mapdiag.h)
+        mapdiag::GuiState g;
+        const auto totals = metrics_->totals();
+        g.submitted = totals.submitted;
+        g.paints = paints_;
+        g.draws = plan.draws;
+        g.planRefusals = planRefusalsTotal_ += plan.planRefusals;
+        if (plan.rejection.reason != PlanRejection::None) g.rejection = QString::fromLatin1(plan.rejection.name());
+        g.recordAborts = plan.recordAborts;
+        g.textureFailures = plan.textureFailures;
+        g.surfaceFailures = plan.surfaceFailures;
+        g.pipelineFailures = plan.pipelineFailures;
+        g.bindingFailures = plan.bindingFailures;
+        g.texturesLive = plan.texturesLive;
+        g.textureBytes = plan.textureBytes;
+        g.maxTexture = plan.maxTexture;
+        g.largestFailedTexture = plan.largestTexture;
+        g.lastAbort = plan.lastAbort;
+        g.view = size();
+        g.backend = rhi() ? QString::fromLatin1(rhi()->backendName()) : QString();
+        mapdiag::gui(g);
+    }
     if (traceFrames) {
         std::set<qint64> textures;
         for (const auto& sprite : sprites_) textures.insert(sprite.image.cacheKey());
@@ -278,7 +301,8 @@ void MapWidget::refreshMetrics() {
                     pair("Missed", number(s.missedPerSecond) + "/s", "Upload", number(s.uploadMBPerSecond) + " MB/s")}
             .join('\n')
             .toHtmlEscaped();
-    overlay_->setText("<pre style=\"margin:0\">" + summary + "\n\n" + plan.composition.html() + "</pre>");
+    overlay_->setText("<pre style=\"margin:0\">" + summary + "\n\n" + plan.composition.html() + "\n\nMAP DIAG\n" +
+                      mapdiag::segments().join('\n').toHtmlEscaped() + "</pre>");
     placeMetrics();
 }
 void MapWidget::placeMetrics() {
@@ -1178,6 +1202,7 @@ bool MapWidget::ensureScene(QSize size) {
     return true;
 }
 void MapWidget::render(QRhiCommandBuffer* cb) {
+    ++paints_;
 #ifdef Q_OS_ANDROID
     const int androidRenderNo = ++g_androidRenderCount;
     const bool androidTraceRender = androidRenderNo <= 30 || (androidRenderNo % 60 == 0);

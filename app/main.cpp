@@ -26,6 +26,7 @@
 #include "fugue_version.h"
 #include "app/sessionworker.h"
 #include "shell/gpubackend.h"
+#include "shell/mapdiag.h"
 #include "shell/browserpane.h"
 #include "shell/focusfilter.h"
 #include "shell/fugueicon.h"
@@ -413,6 +414,9 @@ int clientMain(int argc, char** argv) {  // called by app/launcher.cpp's main() 
 #ifdef Q_OS_ANDROID
     fugue::app::androidDiagCheckpoint(QStringLiteral("[android] SkinWindow: constructing"));
 #endif
+    // Live-map diagnostics (shell/mapdiag.h): the last snapshot of this run is kept in the state directory.
+    fugue::shell::mapdiag::setPersistPath(
+        QString::fromStdString(cfg.stateDir.empty() ? fugue::net::defaultStateDir() : cfg.stateDir) + QStringLiteral("/mapdiag.txt"));
     fugue::shell::SkinWindow win;
 #ifdef Q_OS_ANDROID
     fugue::app::androidDiagCheckpoint(QStringLiteral("[android] SkinWindow: constructed"));
