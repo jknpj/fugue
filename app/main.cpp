@@ -25,7 +25,6 @@
 #include <cstdio>
 #include "fugue_version.h"
 #include "app/sessionworker.h"
-#include "shell/compactmode.h"
 #include "shell/gpubackend.h"
 #include "shell/mapdiag.h"
 #include "shell/browserpane.h"
@@ -418,10 +417,6 @@ int clientMain(int argc, char** argv) {  // called by app/launcher.cpp's main() 
     // Live-map diagnostics (shell/mapdiag.h): the last snapshot of this run is kept in the state directory.
     fugue::shell::mapdiag::setPersistPath(
         QString::fromStdString(cfg.stateDir.empty() ? fugue::net::defaultStateDir() : cfg.stateDir) + QStringLiteral("/mapdiag.txt"));
-    // Compact mobile layout setting and the status pane state (shell/compactmode.h) live in the state directory.
-    fugue::shell::compact::init(QString::fromStdString(cfg.stateDir.empty() ? fugue::net::defaultStateDir() : cfg.stateDir) +
-                                QStringLiteral("/settings.ini"));
-    fugue::shell::compact::setServer(QString::fromStdString(fugue::skin::worldKeyFor(cfg.host, cfg.port)));
     fugue::shell::SkinWindow win;
 #ifdef Q_OS_ANDROID
     fugue::app::androidDiagCheckpoint(QStringLiteral("[android] SkinWindow: constructed"));
@@ -954,9 +949,6 @@ int clientMain(int argc, char** argv) {  // called by app/launcher.cpp's main() 
     win.browseHost()->setHubStorePath(hubStorePath(cfg.host, cfg.port));
     QObject::connect(&serverKey, &fugue::shell::ServerKey::changed, &win, [&](const QString& host, quint16 port) {
         win.browseHost()->setHubStorePath(hubStorePath(host.toStdString(), port));
-        // The status pane's remembered state is per server: a hop to another server takes that server's.
-        fugue::shell::compact::setServer(QString::fromStdString(fugue::skin::worldKeyFor(host.toStdString(), port)));
-        win.compactServerChanged();
         gameMacrosPath = fugue::skin::userMacrosPath(macroDir, fugue::skin::worldKeyFor(host.toStdString(), port));
         userGame = fugue::skin::loadUserMacros(gameMacrosPath);
         filt.setUserMacros(userGame, userGlobal);

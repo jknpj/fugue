@@ -116,7 +116,6 @@ public:
 
 signals:
     void byondLink(const QUrl& url);                // a Topic for the world
-    void compactCommand(const QString& op);          // the compact stat page's own controls (shell/statbrowsercompact.cpp)
     void commandRequested(const QString& command);  // winset command=...
     void chatPageReady();
     void worldLink(const QString& url);  // a page link to another world (byond://host:port)

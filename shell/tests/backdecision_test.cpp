@@ -20,7 +20,7 @@ private slots:
         QCOMPARE(decideBack(true, true, true), BackDecision::CancelConfirm);
     }
     void theStartDialogKeepsItsBehaviour() {
-        // the page's tab list closes before the quit question, but after a popup sheet or the confirmation\n        QCOMPARE(decideBack(false, false, true, true), BackDecision::ClosePageList);\n        QCOMPARE(decideBack(false, false, false, true), BackDecision::ClosePageList);\n        QCOMPARE(decideBack(true, false, true, true), BackDecision::ClosePopup);\n        QCOMPARE(decideBack(false, true, true, true), BackDecision::CancelConfirm);\n        QCOMPARE(decideBack(false, false, true, false), BackDecision::ConfirmQuit);  // list closed: the old answer\n        QCOMPARE(decideBack(false, false, false), BackDecision::Pass);  // not connected: the activity's default, which finishes
+        QCOMPARE(decideBack(false, false, false), BackDecision::Pass);  // not connected: the activity's default, which finishes
     }
     void everyDecisionIsNamedForTheLog() {
         for (BackDecision d : {BackDecision::Pass, BackDecision::ClosePopup, BackDecision::CancelConfirm, BackDecision::ConfirmQuit})

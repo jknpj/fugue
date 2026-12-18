@@ -478,6 +478,30 @@ private slots:
         QCOMPARE(r.p->queued(), size_t(9000 - 128));
     }
 
+    void urgent_declarations_bypass_full_background_window_on_tick() {
+        QTemporaryDir td;
+        Rig r(td.path().toStdString() + "/rsc");
+        std::vector<uint32_t> ids;
+        Bytes list;
+        for (uint32_t i = 0; i < 100; ++i) {
+            ids.push_back(0x31000000u + i * 7919u);
+            putLe32(list, ids.back());
+            list.push_back(3);
+        }
+        r.p->onResList(list);
+        QCOMPARE(r.count(C2S::ResourceDeclare), 1);
+        // The one unanswered background batch fills its independent background window.
+        const int before = r.count(C2S::ResourceDeclare);
+        r.p->prioritize({ids[90], ids[99]});
+        QCOMPARE(r.count(C2S::ResourceDeclare), before + 1);
+        QCOMPARE(r.sent.back().second, (Bytes{90, 0, 0, 0, 99, 0, 0, 0}));
+        // The normal 500 ms session tick also pumps, without waiting for the background answer.
+        r.p->tick();
+        QCOMPARE(r.count(C2S::ResourceDeclare), before + 1);
+        QCOMPARE(r.p->stateOf(ids[90]), "in-flight");
+        QCOMPARE(r.p->stateOf(ids[99]), "in-flight");
+    }
+
     // A batch's gzip bundle holds one record per declared id, each ciphered under its own 0x000e id, which the record header does not carry.
     // Every id of the batch must be tried, not just the batch's first id and the record id. A wrong key must never store a wrong file.
     void ciphered_bundle_records_are_keyed_by_their_own_ids() {

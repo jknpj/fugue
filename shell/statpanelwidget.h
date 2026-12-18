@@ -19,7 +19,6 @@
 #include <QWidget>
 
 class QTabBar;
-class QPushButton;
 class QTableWidget;
 class QTableWidgetItem;
 class QEvent;
@@ -57,15 +56,6 @@ public:
     void setView(const StatView& v);
     const StatView& view() const { return view_; }
     QTabBar* tabBar() const { return tabs_; }
-    // Compact mobile skin (shell/compactmode.h): the tab strip is replaced by one "<current tab> v" button that opens a list
-    // of every tab (shell/compactpopup.h). The strip and the model stay as they were, so picking a tab asks the server for it
-    // exactly as a click on the strip does.
-    void setCompact(bool on);
-    bool compact() const { return compact_; }
-    QPushButton* tabButton() const { return tabButton_; }
-    // Compact mode: the small status-pane toggle beside the tab dropdown (hidden unless the window offers it).
-    QPushButton* statusToggleButton() const { return statusToggle_; }
-    void setStatusToggleVisible(bool on);
     QTableWidget* table() const { return table_; }
     // The INFO control's prefix-color and suffix-color: a Stat() row's name and its value. Invalid = the control's text colour.
     // The INFO control's font, on the tab strip and the rows too (a style sheet change resets their inherited font).
@@ -76,7 +66,6 @@ public:
     enum RowMods { ModCtrl = 1, ModShift = 2, ModAlt = 4 };
 signals:
     void tabRequested(int index);  // a click on a tab other than the selected one
-    void statusToggleRequested();  // compact mode: hide the status pane (the beside-the-dropdown button)
     // An atom row's value: button "left" or "middle", mods = RowMods bits, dbl = the second press of a double click.
     void rowClicked(int row, const QString& control, const QString& button, int mods, bool dbl, quint64 generation,
                     bool icon, int iconX, int iconY);
@@ -102,17 +91,11 @@ private:
     Hit hitAt(QPoint viewportPos) const;
     void pickHover(QPoint viewportPos, Qt::KeyboardModifiers mods);
     void rebuildRows();
-    void updateTabButton();
-    void openTabList();
     bool hoverInside_ = false;
     bool repick_ = false;  // the tab changed: pick again once the new tab's rows are shown
     QString controlId_;
     int pressRow_ = -1;
     QTabBar* tabs_ = nullptr;
-    QPushButton* tabButton_ = nullptr;
-    QPushButton* statusToggle_ = nullptr;
-    bool toggleOffered_ = false;
-    bool compact_ = false;
     QTableWidget* table_ = nullptr;
     StatView view_;
     QColor prefix_, suffix_;
