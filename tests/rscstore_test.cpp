@@ -760,6 +760,32 @@ private slots:
         QCOMPARE(warm.p->queued(), size_t(1));  // declared again, waiting for the window
     }
 
+    // Map diagnostics name where the pump has a file: waiting in the queue, on the wire, stored, or never declared.
+    void stateOf_names_where_an_id_stands() {
+        QTemporaryDir td;
+        Rig r(td.path().toStdString() + "/rsc");
+        std::vector<uint32_t> ids;
+        std::vector<Bytes> files;
+        for (int i = 0; i < 10; ++i) {
+            files.push_back(bigFile(60 + i));
+            ids.push_back(resId(files.back()));
+        }
+        Bytes list;
+        for (uint32_t id : ids) {
+            putLe32(list, id);
+            list.push_back(3);
+        }
+        r.p->onResList(list);
+        QCOMPARE(r.count(C2S::ResourceDeclare), 1);  // the first batch of 8
+        QCOMPARE(QString(r.p->stateOf(ids[0])), QString("in-flight"));
+        QCOMPARE(QString(r.p->stateOf(ids[9])), QString("queued"));
+        QCOMPARE(QString(r.p->stateOf(0x12345678u)), QString("not-declared"));
+        r.p->prioritize({ids[9]});  // its own urgent batch goes out at once
+        QCOMPARE(QString(r.p->stateOf(ids[9])), QString("in-flight"));
+        r.serve(files[0], "a.dmi");
+        QCOMPARE(QString(r.p->stateOf(ids[0])), QString("stored"));
+    }
+
     // The server sends the offer and then stalls mid-transfer while the connection stays alive. No data frame for 15 s
     // drops the transfer and re-declares the id at once, inside the same bounded retry (4 attempts, then given up).
     void stalled_transfer_is_requeued_after_the_idle_timeout_then_given_up() {

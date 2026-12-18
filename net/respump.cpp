@@ -177,6 +177,18 @@ void ResourcePump::prioritize(const std::vector<uint32_t>& ids) {
     pump();
 }
 
+const char* ResourcePump::stateOf(uint32_t id) const {
+    const auto it = declared_.find(id);
+    if (it == declared_.end()) return stored_.count(id) ? "stored" : "not-declared";
+    if (it->second.gaveUp) return "gave-up";
+    for (const Batch& b : out_)
+        for (const Decl& d : b.decls)
+            if (d.id == id) return b.answered ? "answer-streaming" : b.expired ? "in-flight-expired" : "in-flight";
+    for (const Decl& d : declQ_)
+        if (d.id == id) return d.urgent ? "queued-urgent" : "queued";
+    return "declared";
+}
+
 uint64_t ResourcePump::retryDelayMs(int attempts) const {
     uint64_t d = kDeclRetryBaseMs;
     for (int i = 1; i < attempts && d < kDeclRetryMaxMs; ++i) d *= 2;

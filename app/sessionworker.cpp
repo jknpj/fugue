@@ -315,6 +315,8 @@ net::SessionEnding SessionWorker::runSession(net::Session& s, bool first, bool a
                 emit mapFrameAvailable();
             }
     shell::MapVisibility mapVisibility;
+    QString missingDetail;  // the last mapdiag "missing icons" scan (every 2 s while any file is missing)
+    std::chrono::steady_clock::time_point missingScanAt{};
     std::set<uint32_t> mapMissingResources;  // icon files the map asked for and the store lacked, when last asked (mapdiag)
     const auto traceSelector = qgetenv("FUGUE_ATOM_TRACE");
     auto atomTrace = traceSelector.isEmpty()
@@ -1525,6 +1527,46 @@ net::SessionEnding SessionWorker::runSession(net::Session& s, bool first, bool a
                         d.resXferTimeouts = rs.xferTimeouts;
                     }
                     d.resMissing = mapMissingResources.size();
+                    if (!mapMissingResources.empty() && now >= missingScanAt) {
+                        missingScanAt = now + std::chrono::seconds(2);
+                        // Which atoms need the missing files (root icon and one level of overlays/underlays), by name.
+                        std::map<uint32_t, std::pair<std::string, int>> users;  // id -> first name, atoms
+                        std::map<uint32_t, uint32_t> ordinalOf;
+                        auto note = [&](const proto::Appearance& f, uint32_t ord, const std::string& who) {
+                            if (ord >= w.resources.size()) return;
+                            const uint32_t rid = w.resources[ord].first;
+                            if (!mapMissingResources.count(rid)) return;
+                            auto& u = users[rid];
+                            if (u.second++ == 0) u.first = who;
+                            ordinalOf[rid] = ord;
+                        };
+                        for (const auto& [key, atom] : w.atoms) {
+                            if (!atom.hasPos) continue;
+                            const auto it = w.appearances.find(atom.appid);
+                            if (it == w.appearances.end()) continue;
+                            const auto& f = it->second.fields;
+                            note(f, f.iconResID, f.name);
+                            for (const auto* list : {&f.overlays, &f.underlays})
+                                for (uint32_t child : *list)
+                                    if (const auto c = w.appearances.find(child); c != w.appearances.end())
+                                        note(c->second.fields, c->second.fields.iconResID, f.name + " (overlay)");
+                        }
+                        QString detail;
+                        int shown = 0;
+                        for (const auto& [rid, u] : users) {
+                            if (shown++ == 12) break;
+                            detail += QStringLiteral("%1id=%2 ord=%3 pump=%4 x%5 '%6'")
+                                          .arg(detail.isEmpty() ? "" : "; ")
+                                          .arg(rid, 8, 16, QLatin1Char('0'))
+                                          .arg(ordinalOf[rid])
+                                          .arg(s.resources().stateOf(rid))
+                                          .arg(u.second)
+                                          .arg(QString::fromStdString(u.first).left(32));
+                        }
+                        missingDetail = detail.isEmpty() ? QStringLiteral("none used by an atom in the world") : detail;
+                    }
+                    if (mapMissingResources.empty()) missingDetail.clear();
+                    d.missingDetail = missingDetail;
                     shell::mapdiag::worker(d);
                 }
                 if (changed) {

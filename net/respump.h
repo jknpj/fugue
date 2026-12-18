@@ -103,6 +103,8 @@ public:
     // (kMaxUrgentInFlight). Unknown or already-sent ids are ignored. DD serves them after the bundle it is streaming and
     // one byte-bounded background batch (respump.cpp).
     void prioritize(const std::vector<uint32_t>& ids);
+    // Where one id stands, for diagnostics: stored, queued, queued-urgent, in-flight, gave-up, or not-declared.
+    const char* stateOf(uint32_t id) const;
 
     // Pure helpers, public for tests.
     // The sharded layout: <dir>/<2 hex>/<8 hex>.

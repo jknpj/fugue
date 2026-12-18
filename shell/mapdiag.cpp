@@ -96,6 +96,7 @@ QStringList build(const State& s) {
                    .arg(w.resDataFrames)
                    .arg(w.resBytes)
                    .arg(w.resWaiting);
+        if (!w.missingDetail.isEmpty()) out << QStringLiteral("missing icons: ") + w.missingDetail;
     } else {
         out << QStringLiteral("scene: no scene prepared yet");
     }
@@ -150,6 +151,7 @@ QString signature(const State& s) {
         for (int i = 0; i < 13; ++i) k += QString::number(c->byStatus[i]) + ',';
     }
     k += QStringLiteral("|res%1,%2,%3,%4|").arg(w.resList).arg(w.resStored).arg(w.resPending).arg(w.resMissing);
+    k += QString::number(qHash(w.missingDetail));
     // Failure counters are cumulative and a frame that keeps failing moves them every frame: keep only whether each
     // kind of failure is present, so a sustained failure is reported once (and again on the heartbeat), not every gap.
     k += QStringLiteral("g%1,%2,%3,%4,%5,%6,%7,%8|%9")
