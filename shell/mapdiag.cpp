@@ -86,10 +86,12 @@ QStringList build(const State& s) {
                    .arg(w.resPending)
                    .arg(w.resMissing)
                    .arg(w.resUnverified);
-        out << QStringLiteral("resource wire: declared=%1 expired=%2 re-declared-late=%3 data-frames=%4 stored-bytes=%5 waiting-reads=%6")
+        out << QStringLiteral("resource wire: declared=%1 expired=%2 re-declared-late=%3 retried=%4 gave-up=%5 data-frames=%6 stored-bytes=%7 waiting-reads=%8")
                    .arg(w.resDeclared)
                    .arg(w.resExpired)
                    .arg(w.resSkipped)
+                   .arg(w.resRetried)
+                   .arg(w.resGaveUp)
                    .arg(w.resDataFrames)
                    .arg(w.resBytes)
                    .arg(w.resWaiting);
@@ -147,13 +149,15 @@ QString signature(const State& s) {
         for (int i = 0; i < 13; ++i) k += QString::number(c->byStatus[i]) + ',';
     }
     k += QStringLiteral("|res%1,%2,%3,%4|").arg(w.resList).arg(w.resStored).arg(w.resPending).arg(w.resMissing);
+    // Failure counters are cumulative and a frame that keeps failing moves them every frame: keep only whether each
+    // kind of failure is present, so a sustained failure is reported once (and again on the heartbeat), not every gap.
     k += QStringLiteral("g%1,%2,%3,%4,%5,%6,%7,%8|%9")
              .arg(g.have)
-             .arg(g.spritesSkipped)
-             .arg(g.textureFailures)
-             .arg(g.surfaceFailures)
-             .arg(g.pipelineFailures)
-             .arg(g.bindingFailures)
+             .arg(g.spritesSkipped ? 1 : 0)
+             .arg(g.textureFailures ? 1 : 0)
+             .arg(g.surfaceFailures ? 1 : 0)
+             .arg(g.pipelineFailures ? 1 : 0)
+             .arg(g.bindingFailures ? 1 : 0)
              .arg(g.planRefusals ? 1 : 0)
              .arg(g.rejection, g.backend + g.refusedPlanes + (g.floatSurfaces ? "f" : "n"));
     return k;

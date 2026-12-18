@@ -170,6 +170,20 @@ private slots:
         mapdiag::gui(g);
         QCOMPARE(lines_.size(), 2);
         QVERIFY(lines_.last().contains("skipped-sprites=1 texture=1"));
+        // A failure that keeps happening moves the cumulative counters every frame; that is not a new change to log
+        // at every gap. The heartbeat carries the growing counters.
+        for (int i = 0; i < 10; ++i) {
+            now_ += mapdiag::kChangeGapNs;
+            g.textureFailures++;
+            g.spritesSkipped++;
+            mapdiag::gui(g);
+        }
+        QCOMPARE(lines_.size(), 2);
+        now_ += mapdiag::kHeartbeatNs;
+        g.textureFailures++;
+        mapdiag::gui(g);
+        QCOMPARE(lines_.size(), 3);
+        QVERIFY(lines_.last().contains("texture=12"));
     }
 
     void theLastSnapshotSurvivesIntoTheNextRun() {

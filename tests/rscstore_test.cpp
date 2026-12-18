@@ -472,7 +472,9 @@ private slots:
         r.serve(bigFile(20), "resources");  // the [5000, 8999] frame
         QCOMPARE(r.count(C2S::ResourceDeclare), afterBurst + 1);
         QCOMPARE(le32(&r.sent.back().second[0]), 1096u);
-        QCOMPARE(r.p->queued(), size_t(9000 - 18 - 128));
+        // Nothing verified in those three answers (their bytes were not files of the list): the 18 ids they had
+        // declared are re-queued rather than lost, so only the 128 burst ordinals are gone from the queue.
+        QCOMPARE(r.p->queued(), size_t(9000 - 128));
     }
 
     // A batch's gzip bundle holds one record per declared id, each ciphered under its own 0x000e id, which the record header does not carry.
@@ -638,12 +640,115 @@ private slots:
         QCOMPARE(out, a);
         // Stored, then lost from the disk: that is a vanished file, and it is declared again, once.
         fs::remove(RscStore::pathFor(td.path().toStdString() + "/rsc", resId(a)));
-        const int declares = r.count(C2S::ResourceDeclare);
         QVERIFY(!r.p->readStored(resId(a), out));
         QCOMPARE(r.p->stats().cacheRedeclared, uint64_t(1));
         QVERIFY(!r.p->readStored(resId(a), out));
         QCOMPARE(r.p->stats().cacheRedeclared, uint64_t(1));  // the second ask waits for the first
-        Q_UNUSED(declares);
+    }
+
+    // One id declared, never answered. Past the expiry plus a backoff it is declared again, a bounded number of times
+    // (backoff grows with each attempt); after that it is given up and the session stops asking.
+    void unanswered_declaration_is_retried_with_backoff_then_given_up() {
+        QTemporaryDir td;
+        Rig r(td.path().toStdString() + "/rsc");
+        uint64_t now = 1000000;
+        r.p->setClockForTest([&now] { return now; });
+        Bytes a = bigFile(31);
+        uint32_t id = resId(a);
+        r.p->onResList(listOf({id}));
+        QCOMPARE(r.count(C2S::ResourceDeclare), 1);
+        QCOMPARE(r.p->pending(), size_t(1));
+        std::vector<uint64_t> sentAt{now};
+        int lastCount = 1;
+        for (int s = 0; s < 400; ++s) {  // 400 s of silence, ticked once a second
+            now += 1000;
+            r.p->tick();
+            if (r.count(C2S::ResourceDeclare) != lastCount) {
+                lastCount = r.count(C2S::ResourceDeclare);
+                sentAt.push_back(now);
+            }
+        }
+        QCOMPARE(r.count(C2S::ResourceDeclare), 4);  // initial + 3 retries, then given up
+        QCOMPARE(sentAt.size(), size_t(4));
+        QVERIFY(sentAt[1] - sentAt[0] >= 40000);                 // 30 s expiry + 10 s backoff
+        QVERIFY(sentAt[2] - sentAt[1] > sentAt[1] - sentAt[0]);  // and the backoff doubles
+        QVERIFY(sentAt[3] - sentAt[2] > sentAt[2] - sentAt[1]);
+        QCOMPARE(r.p->stats().declGaveUp, uint64_t(1));
+        QCOMPARE(r.p->pending(), size_t(0));  // a given-up id does not hold a prefetch open
+        const int before = r.count(C2S::ResourceDeclare);
+        for (int i = 0; i < 600; ++i) { now += 1000; r.p->tick(); }
+        Bytes out;
+        QVERIFY(!r.p->readStored(id, out));  // the map keeps asking; it must not bring the storm back
+        QCOMPARE(r.count(C2S::ResourceDeclare), before);
+        QCOMPARE(r.p->queued(), size_t(0));
+    }
+
+    // A transfer dropped on a bad packet frees its batch; the id it owed is declared again, not left missing.
+    void dropped_transfer_lets_the_id_be_declared_again() {
+        QTemporaryDir td;
+        Rig r(td.path().toStdString() + "/rsc");
+        uint64_t now = 1000000;
+        r.p->setClockForTest([&now] { return now; });
+        Bytes a = bigFile(32);
+        uint32_t id = resId(a);
+        r.p->onResList(listOf({id}));
+        QCOMPARE(r.count(C2S::ResourceDeclare), 1);
+        r.p->onFrame(offerFrame(id, 2, 64, "a.dmi", "##action=load_rsc"));
+        r.p->onFrame(dataFrame(id, 5, 2, 0, encodeResource(a, id)));  // pkt 5 of 2: inconsistent, dropped
+        QCOMPARE(r.p->stats().protocolErrors, uint64_t(1));
+        QCOMPARE(r.count(C2S::ResourceDeclare), 2);  // declared again at once
+        QCOMPARE(r.p->pending(), size_t(1));
+        r.serve(a, "a.dmi");
+        Bytes out;
+        QVERIFY(r.p->readStored(id, out));
+        QCOMPARE(out, a);
+        QCOMPARE(r.p->pending(), size_t(0));
+    }
+
+    // A transfer whose bytes do not hash to the declared id (a failed verification) frees its batch too, and the id is
+    // declared again; the unverified bytes never reach the store.
+    void unverified_transfer_lets_the_id_be_declared_again() {
+        QTemporaryDir td;
+        Rig r(td.path().toStdString() + "/rsc");
+        uint64_t now = 1000000;
+        r.p->setClockForTest([&now] { return now; });
+        Bytes a = bigFile(33), wrong = bigFile(34);
+        uint32_t id = resId(a);
+        r.p->onResList(listOf({id}));
+        QCOMPARE(r.count(C2S::ResourceDeclare), 1);
+        r.p->onFrame(offerFrame(id, 2, uint32_t(wrong.size()), "a.dmi", "##action=load_rsc"));
+        r.p->onFrame(dataFrame(id, 1, 2, 0, encodeResource(wrong, id)));
+        QCOMPARE(r.p->stats().unverified, uint64_t(1));
+        QCOMPARE(r.count(C2S::ResourceDeclare), 2);
+        QCOMPARE(r.p->pending(), size_t(1));
+        r.serve(a, "a.dmi");
+        Bytes out;
+        QVERIFY(r.p->readStored(id, out));
+        QCOMPARE(out, a);
+        QCOMPARE(r.p->pending(), size_t(0));
+    }
+
+    // A read that succeeds (a nameless cached entry declared for its name) clears the declaration: if the cache entry is
+    // lost afterwards, the next read declares it again instead of waiting for a declaration that already settled.
+    void readStored_success_clears_the_declaration() {
+        QTemporaryDir td;
+        std::string d = td.path().toStdString() + "/rsc";
+        Bytes a = bigFile(35);
+        {
+            Rig cold(d);
+            cold.p->onResList(listOf({resId(a)}));
+            cold.serve(a, "");  // nameless: it stays on disk without a name
+        }
+        Rig warm(d);
+        warm.p->onResList(listOf({resId(a)}));
+        QCOMPARE(warm.count(C2S::ResourceDeclare), 1);  // nameless cached entry declared for its name
+        Bytes out;
+        QVERIFY(warm.p->readStored(resId(a), out));
+        QCOMPARE(out, a);
+        fs::remove(RscStore::pathFor(d, resId(a)));
+        QVERIFY(!warm.p->readStored(resId(a), out));
+        QCOMPARE(warm.p->stats().cacheRedeclared, uint64_t(1));
+        QCOMPARE(warm.p->queued(), size_t(1));  // declared again, waiting for the window
     }
     void corrupted_cache_entry_falls_back_to_the_wire() {
         QTemporaryDir td;

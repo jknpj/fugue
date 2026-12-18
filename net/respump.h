@@ -15,6 +15,7 @@
 #include <functional>
 #include <map>
 #include <string>
+#include <unordered_map>
 #include <unordered_set>
 #include <memory>
 #include <vector>
@@ -47,6 +48,8 @@ struct ResourceStats {
     uint64_t waitingReads = 0;     // reads of a file already declared and not here yet (answered no, not declared again)
     uint64_t cacheNameless =
         0;  // cached but nameless entries declared anyway (the offer is the only source of the name)
+    uint64_t declRetried = 0;  // declarations re-sent after the batch was abandoned (expired, dropped or unverified)
+    uint64_t declGaveUp = 0;   // ids whose declaration failed or went unanswered past the retry bound (no more retries)
 };
 
 class ResourcePump {
@@ -109,6 +112,14 @@ private:
         uint32_t ordinal, id;
         bool urgent;
     };
+    // One declared id: its first ordinal, how many ResourceDeclare frames carried it, and whether it is waiting in declQ_
+    // or gave up. Kept until the file is stored (or given up), so a read does not declare a file that is on its way.
+    struct DeclState {
+        uint32_t ordinal = 0;
+        int attempts = 0;
+        bool queued = false;
+        bool gaveUp = false;
+    };
     // One ResourceDeclare frame. `answered`: a load_rsc offer was positionally guessed onto it (its bundle is
     // streaming); `expired`: past kDeclExpiryMs unanswered - it no longer holds a window slot, but it STAYS in order,
     // because DD still answers it.
@@ -145,6 +156,10 @@ private:
     void declare(uint32_t ordinal, uint32_t id);
     bool storeBundle(ByteSpan gz, const Offer& of, std::map<uint64_t, int>& hits);
     void settle(const Offer& of, uint64_t matched, size_t payloadBytes);
+    // Re-declare the still-unstored ids of a batch that was abandoned, failed verification or could not be stored. Bounded:
+    // after kMaxDeclareAttempts declarations an id is given up for this session instead of retried forever.
+    void requeueUnstored(const std::vector<Decl>& decls, bool front);
+    uint64_t retryDelayMs(int attempts) const;
     size_t openBatches(bool urgent) const;
     uint64_t nowMs() const;
 
@@ -159,7 +174,7 @@ private:
     // Ids declared (queued or sent) and not stored yet. A reader that asks for a file that has not arrived is told no and
     // waits; it must not declare the file again, or a caller that asks every frame fills the queue with copies that DD then
     // sends all over again (a phone showed a queue of 54477 entries behind a list of 4095).
-    std::unordered_set<uint32_t> declared_;
+    std::unordered_map<uint32_t, DeclState> declared_;
     void requeueFront(const std::vector<Decl>& decls);
     std::deque<Batch> out_;  // sent ResourceDeclare frames not yet settled, oldest first (DD answers in this order)
     uint64_t seq_ = 0;
