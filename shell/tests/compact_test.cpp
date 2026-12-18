@@ -299,7 +299,7 @@ window.removeTab=function(name){ var e=document.getElementById(name); if(e) menu
         QCOMPARE(eval(pane, "getComputedStyle(document.getElementById('fugue-compact-status-toggle')).display").toString(), QString("none"));
         delete pane;
     }
-    // A statbrowser shaped like NSV13's (synthetic markup, the tab names from its client): links in one strip, one active.
+    // A tg-style statbrowser with nine tabs (synthetic markup): links in one strip, one active.
     void aNineTabStatbrowserIsDetected() {
         QWidget host;
         host.resize(380, 320);
