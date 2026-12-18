@@ -99,9 +99,8 @@ public:
     // Tests only: replace the steady clock (ms) so the declaration expiry can be driven without sleeping.
     void setClockForTest(std::function<uint64_t()> f) { clock_ = std::move(f); }
     size_t queued() const { return declQ_.size(); }
-    // Moves the queued declarations for these ids to the front of the queue, in their own batches with their own window
-    // (kMaxUrgentInFlight). Unknown or already-sent ids are ignored. DD serves them after the bundle it is streaming and
-    // one byte-bounded background batch (respump.cpp).
+    // Moves queued declarations for these ids to the front of the queue. Unknown or already-sent ids are ignored.
+    // Urgent batches still wait for the single unanswered ResourceDeclare to be answered or expire.
     void prioritize(const std::vector<uint32_t>& ids);
     // Where one id stands, for diagnostics: stored, queued, queued-urgent, in-flight, gave-up, or not-declared.
     const char* stateOf(uint32_t id) const;

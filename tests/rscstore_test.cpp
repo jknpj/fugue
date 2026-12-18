@@ -431,10 +431,9 @@ private slots:
         QCOMPARE(r.p->inFlight(), size_t(7));                   // still exactly one background batch at DD
     }
 
-    // What the client needs now jumps the queue (ResourcePump::prioritize): a title-screen icon, a lobby song, a page's browse_rsc asset.
-    // These can be the last entries of a long list. The demanded id is declared at once, ahead of everything queued,
-    // without waiting for a background slot. DD then holds ahead of it only the bundle it is sending and one background batch.
-    void demanded_id_jumps_ahead_of_9000_queued() {
+    // DD has one declaration slot. A demand must not overlap an unanswered preload request;
+    // once the server offers the preload response, the urgent ids are next on the wire.
+    void urgent_declaration_waits_for_single_server_slot_then_drains() {
         QTemporaryDir td;
         Rig r(td.path().toStdString() + "/rsc");
         std::vector<uint32_t> ids;
@@ -445,61 +444,20 @@ private slots:
             list.push_back(3);
         }
         r.p->onResList(list);
-        r.p->onFrame(offerFrame(0x61, 2, 1000, "resources", "##action=load_rsc"));  // batch 1 is being answered
-        QCOMPARE(r.count(C2S::ResourceDeclare), 2);                                 // batch 2 waits behind it
-        QCOMPARE(r.p->queued(), size_t(9000 - 16));
+        QCOMPARE(r.p->queued(), size_t(9000 - 8));
         const int before = r.count(C2S::ResourceDeclare);
         r.p->prioritize({ids[8999], ids[5000], 0x99999999u});  // two queued entries, plus an id the list never offered
-        QCOMPARE(r.count(C2S::ResourceDeclare), before + 1);   // sent NOW: no transfer has completed
+        QCOMPARE(r.count(C2S::ResourceDeclare), before);
+        QCOMPARE(r.p->stateOf(ids[5000]), "queued-urgent");
+        r.p->onFrame(offerFrame(0x61, 2, 1000, "resources", "##action=load_rsc"));
+        QCOMPARE(r.count(C2S::ResourceDeclare), before + 1);
         Bytes want;
         putLe32(want, 5000);
         putLe32(want, 8999);  // list order among the demanded
         QCOMPARE(r.sent.back().second, want);
-        QCOMPARE(r.p->queued(), size_t(9000 - 18));
-        r.p->prioritize({ids[8999]});  // already declared: ignored, nothing re-sent
-        QCOMPARE(r.count(C2S::ResourceDeclare), before + 1);
-        // demands have their own window, so a burst still goes out in batches
-        std::vector<uint32_t> burst(ids.begin() + 1000, ids.begin() + 1300);
-        r.p->prioritize(burst);
-        QCOMPARE(r.count(C2S::ResourceDeclare), before + 1 + 3);  // 4 urgent frames open at most (one already)
-        QCOMPARE(le32(&r.sent.back().second[0]), 1064u);          // 1000..1031, 1032..1063, 1064..1095
-        // While demands are queued the background fill waits behind them: the offer for the background frame DD holds sends nothing;
-        // the offer for the first demanded frame sends the next demanded one.
-        const int afterBurst = r.count(C2S::ResourceDeclare);
-        r.p->onFrame(dataFrame(0x61, 1, 2, 0, bigFile(9, 1000)));  // batch 1's bytes
-        r.serve(bigFile(10), "resources");                         // batch 2
-        QCOMPARE(r.count(C2S::ResourceDeclare), afterBurst);
-        r.serve(bigFile(20), "resources");  // the [5000, 8999] frame
-        QCOMPARE(r.count(C2S::ResourceDeclare), afterBurst + 1);
-        QCOMPARE(le32(&r.sent.back().second[0]), 1096u);
-        // Nothing verified in those three answers (their bytes were not files of the list): the 18 ids they had
-        // declared are re-queued rather than lost (net zero), so the queue is short of the four urgent burst frames of
-        // 32 ordinals (128) that went out after the burst.
-        QCOMPARE(r.p->queued(), size_t(9000 - 128));
-    }
-
-    void urgent_declarations_bypass_full_background_window_on_tick() {
-        QTemporaryDir td;
-        Rig r(td.path().toStdString() + "/rsc");
-        std::vector<uint32_t> ids;
-        Bytes list;
-        for (uint32_t i = 0; i < 100; ++i) {
-            ids.push_back(0x31000000u + i * 7919u);
-            putLe32(list, ids.back());
-            list.push_back(3);
-        }
-        r.p->onResList(list);
-        QCOMPARE(r.count(C2S::ResourceDeclare), 1);
-        // The one unanswered background batch fills its independent background window.
-        const int before = r.count(C2S::ResourceDeclare);
-        r.p->prioritize({ids[90], ids[99]});
-        QCOMPARE(r.count(C2S::ResourceDeclare), before + 1);
-        QCOMPARE(r.sent.back().second, (Bytes{90, 0, 0, 0, 99, 0, 0, 0}));
-        // The normal 500 ms session tick also pumps, without waiting for the background answer.
+        QCOMPARE(r.p->stateOf(ids[5000]), "in-flight");
         r.p->tick();
         QCOMPARE(r.count(C2S::ResourceDeclare), before + 1);
-        QCOMPARE(r.p->stateOf(ids[90]), "in-flight");
-        QCOMPARE(r.p->stateOf(ids[99]), "in-flight");
     }
 
     // A batch's gzip bundle holds one record per declared id, each ciphered under its own 0x000e id, which the record header does not carry.
@@ -804,10 +762,11 @@ private slots:
         QCOMPARE(QString(r.p->stateOf(ids[0])), QString("in-flight"));
         QCOMPARE(QString(r.p->stateOf(ids[9])), QString("queued"));
         QCOMPARE(QString(r.p->stateOf(0x12345678u)), QString("not-declared"));
-        r.p->prioritize({ids[9]});  // its own urgent batch goes out at once
-        QCOMPARE(QString(r.p->stateOf(ids[9])), QString("in-flight"));
+        r.p->prioritize({ids[9]});  // demand waits for the unanswered preload declaration
+        QCOMPARE(QString(r.p->stateOf(ids[9])), QString("queued-urgent"));
         r.serve(files[0], "a.dmi");
         QCOMPARE(QString(r.p->stateOf(ids[0])), QString("stored"));
+        QCOMPARE(QString(r.p->stateOf(ids[9])), QString("in-flight"));
     }
 
     // The server sends the offer and then stalls mid-transfer while the connection stays alive. No data frame for 15 s

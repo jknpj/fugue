@@ -25,10 +25,8 @@ namespace {
 constexpr size_t kBatch = 32;                      // most ordinals per ResourceDeclare
 constexpr size_t kFirstBatch = 8;                  // before any bundle has been measured
 constexpr double kTargetBatchBytes = 1024 * 1024;  // what one background bundle should carry
-constexpr size_t kMaxBatchesInFlight =
-    1;  // background batches declared and unanswered (DD holds it behind the one it sends)
-constexpr size_t kMaxUrgentInFlight =
-    4;  // prioritize()d batches have their own window, so a demand never waits for a background slot
+constexpr size_t kMaxUnansweredDeclarations =
+    1;  // DD's ResourceDeclare queue is serial; don't overlap background and demand declarations
 constexpr uint64_t kDeclExpiryMs = 30000;  // declaration expiry; frees the window slot only
 // An expired batch stays in order (a late answer still matches it). Past the expiry plus this backoff it is abandoned and
 // its unstored ids are declared again, a bounded number of times, so a lost declaration is not missing forever and a
@@ -114,7 +112,7 @@ size_t ResourcePump::nextBackgroundBatch() const {
 
 // Put declarations back at the head of the queue, in order, without letting background ones jump a demand: pump() only
 // takes a batch of the same urgency as declQ_.front(), so background declarations in front of an urgent one would hold
-// the demand to the background window.
+// the demand behind another round trip through the single declaration slot.
 void ResourcePump::requeueFront(const std::vector<Decl>& decls) {
     if (decls.empty()) return;
     auto at = declQ_.begin();
@@ -127,8 +125,10 @@ void ResourcePump::pump() {
     for (;;) {
         if (declQ_.empty()) return;
         bool urgent = declQ_.front().urgent;
-        // Urgent ones sit at the front, so a full urgent window also holds back the background fill behind them.
-        if (openBatches(urgent) >= (urgent ? kMaxUrgentInFlight : kMaxBatchesInFlight)) return;
+        // DD accepts one unanswered ResourceDeclare at a time. Separate urgency windows let demand
+        // declarations overlap a background declaration; servers that replace/ignore the older request
+        // then strand its ids (and can fill the urgent window with requests that never get offers).
+        if (openBatches(false) + openBatches(true) >= kMaxUnansweredDeclarations) return;
         const size_t n = urgent ? kBatch : nextBackgroundBatch();
         Batch b;
         b.urgent = urgent;
