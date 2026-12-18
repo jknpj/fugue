@@ -29,6 +29,7 @@ constexpr int kRowMaxH = 48;
 constexpr int kButtonMaxW = 300;
 constexpr int kRowGap = 24;
 constexpr int kIconGapMin = 64;  // icon-only buttons sit further out than text ones (NSV's Donate/Discord are ~30-60 px right of the row)
+constexpr int kIconJoinMax = 2;  // per folded row: two icons (NSV's Donate and Discord) is a pair, three or more in a run is a toolbar
 
 struct ButtonInfo {
     std::string window;
@@ -94,11 +95,38 @@ inline std::vector<std::vector<int>> foldableRows(const std::vector<ButtonInfo>&
 // An icon-only button on the same screen row as a folded row (same window, vertical extents overlapping by at least half of
 // the shorter one) joins that row's menu instead of staying a blank box: {button index, row index}. Its limit is larger
 // than a text button's (kIconGapMin, or twice the row's height when that is more) and it measures the distance to the row or
-// to an icon already joined to it, nearest first, so a pair of icons (NSV's Donate then Discord) both join. Without a row
-// beside it, it stays as the skin drew it.
+// to an icon already joined to it, nearest first, so a pair of icons (NSV's Donate then Discord) both join. At most
+// kIconJoinMax join a row, and a packed run of three or more is a toolbar that joins nothing. Without a row beside it, an
+// icon stays as the skin drew it.
+inline bool iconCandidate(const ButtonInfo& b) {
+    return b.iconOnly && b.plain && b.hasCommand && !b.rect.empty() && b.rect.dy() <= kRowMaxH;
+}
+
 inline std::vector<std::pair<int, int>> iconJoins(const std::vector<ButtonInfo>& buttons, const std::vector<std::vector<int>>& rows) {
     std::vector<std::pair<int, int>> out;
     std::vector<bool> joined(buttons.size(), false);
+    // A run of three or more icon-only buttons packed together (same window, same band, each within kRowGap of the one
+    // before) is a toolbar, not a pair of stray icons: none of it joins.
+    std::vector<bool> inToolbar(buttons.size(), false);
+    std::vector<int> icons;
+    for (size_t i = 0; i < buttons.size(); ++i)
+        if (iconCandidate(buttons[i])) icons.push_back(int(i));
+    std::sort(icons.begin(), icons.end(), [&](int a, int b) { return buttons[a].rect.x0 < buttons[b].rect.x0; });
+    auto packed = [&](int a, int b) {
+        const ButtonInfo& p = buttons[a];
+        const ButtonInfo& q = buttons[b];
+        if (p.window != q.window) return false;
+        const int lo = std::max(p.rect.y0, q.rect.y0), hi = std::min(p.rect.y1, q.rect.y1);
+        if (std::max(0, hi - lo) * 2 < std::min(p.rect.dy(), q.rect.dy())) return false;
+        return std::max({0, q.rect.x0 - p.rect.x1, p.rect.x0 - q.rect.x1}) <= kRowGap;
+    };
+    for (size_t i = 0; i < icons.size();) {
+        size_t j = i + 1;
+        while (j < icons.size() && packed(icons[j - 1], icons[j])) ++j;
+        if (j - i >= 3)
+            for (size_t k = i; k < j; ++k) inToolbar[icons[k]] = true;
+        i = j;
+    }
     for (size_t r = 0; r < rows.size(); ++r) {
         const ButtonInfo& first = buttons[rows[r].front()];
         int y0 = first.rect.y0, y1 = first.rect.y1, x0 = first.rect.x0, x1 = first.rect.x1;
@@ -109,11 +137,11 @@ inline std::vector<std::pair<int, int>> iconJoins(const std::vector<ButtonInfo>&
             x1 = std::max(x1, buttons[k].rect.x1);
         }
         const int limit = std::max(2 * (y1 - y0), kIconGapMin);
-        for (;;) {
+        for (int taken = 0; taken < kIconJoinMax;) {
             int best = -1, bestGap = limit + 1;
             for (size_t i = 0; i < buttons.size(); ++i) {
                 const ButtonInfo& b = buttons[i];
-                if (joined[i] || !b.iconOnly || !b.plain || !b.hasCommand || b.rect.empty() || b.rect.dy() > kRowMaxH) continue;
+                if (joined[i] || inToolbar[i] || !iconCandidate(b)) continue;
                 if (b.window != first.window) continue;
                 const int lo = std::max(y0, b.rect.y0), hi = std::min(y1, b.rect.y1);
                 if (std::max(0, hi - lo) * 2 < std::min(y1 - y0, b.rect.dy())) continue;
@@ -125,6 +153,7 @@ inline std::vector<std::pair<int, int>> iconJoins(const std::vector<ButtonInfo>&
             }
             if (best < 0) break;
             joined[best] = true;
+            ++taken;
             out.emplace_back(best, int(r));
             x0 = std::min(x0, buttons[best].rect.x0);
             x1 = std::max(x1, buttons[best].rect.x1);

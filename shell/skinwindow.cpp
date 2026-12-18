@@ -1515,8 +1515,11 @@ void SkinWindow::foldButtons(const skin::SkinSnapshot& s) {
             // after their command.
             for (const auto& [bi, ri] : joins) {
                 if (ri != rowNo) continue;
-                QString label = QString::fromStdString(commands[bi]).trimmed();
-                label = label.section(QRegularExpression("\\s"), 0, 0);  // the verb only, not its arguments
+                const QString cmd = QString::fromStdString(commands[bi]).trimmed();
+                // A dot-command (".openlink https://...") says nothing in its verb: the button's own name is the label.
+                QString label = cmd.startsWith(QLatin1Char('.')) ? QString::fromStdString(keys[bi]).section(QLatin1Char('.'), -1)
+                                                                : cmd.section(QRegularExpression("\\s"), 0, 0);
+                if (label.isEmpty()) label = cmd.section(QRegularExpression("\\s"), 0, 0);
                 label.replace(QLatin1Char('-'), QLatin1Char(' ')).replace(QLatin1Char('_'), QLatin1Char(' '));
                 if (!label.isEmpty()) label[0] = label[0].toUpper();
                 fr.members.push_back(keys[bi]);

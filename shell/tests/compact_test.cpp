@@ -213,6 +213,17 @@ private slots:
         const auto liveRows = fugue::skin::foldableRows(live, {});
         QCOMPARE(liveRows.size(), size_t(1));
         QCOMPARE(fugue::skin::iconJoins(live, liveRows).size(), size_t(2));
+        // A toolbar: eight icons 32 px wide, 4 px apart, after the row. Packed together like that, none of it joins.
+        auto tb = nsvInfoRow();
+        for (int i = 0; i < 8; ++i) {
+            ButtonInfo ic = button("infowindow", 560 + i * 36, 5, 592 + i * 36, 25);
+            ic.hasText = false;
+            ic.iconOnly = true;
+            tb.push_back(ic);
+        }
+        const auto tbRows = fugue::skin::foldableRows(tb, {});
+        QCOMPARE(tbRows.size(), size_t(1));
+        QVERIFY(fugue::skin::iconJoins(tb, tbRows).empty());
     }
     void twoRowsInOneWindow() {
         auto b = topRow();
@@ -704,13 +715,13 @@ window "linkpane"
         size = 90x28
         text = "Report"
         command = "report"
-    elem "b5"
+    elem "discord"
         type = BUTTON
         pos = 372,0
         size = 24x28
         text = ""
         image = 'icons\\\\discord.png'
-        command = "discord"
+        command = ".openlink example.invalid"
 window "statpane"
     elem "statpane"
         type = MAIN
@@ -828,7 +839,7 @@ window "chatpane"
         auto* list = popup->findChild<QListWidget*>();
         QCOMPARE(list->count(), 6);  // the four buttons, the icon-only one beside them, and the status entry
         QCOMPARE(list->item(2)->text(), QString("Forum"));
-        QCOMPARE(list->item(4)->text(), QString("Discord"));  // the icon-only button, named after its command
+        QCOMPARE(list->item(4)->text(), QString("Discord"));  // a dot-command: named after the button's own id
         QCOMPARE(list->item(5)->text(), QString("Hide status"));
         QTest::mouseClick(list->viewport(), Qt::LeftButton, {}, list->visualItemRect(list->item(2)).center());
         QCOMPARE(commands.count(), 1);
