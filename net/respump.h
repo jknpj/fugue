@@ -44,6 +44,7 @@ struct ResourceStats {
     uint64_t bytesStored = 0;
     uint64_t cacheServed = 0;      // list entries served from the on-disk cache, never declared
     uint64_t cacheRedeclared = 0;  // cached entries that failed verification on read: deleted, then declared after all
+    uint64_t waitingReads = 0;     // reads of a file already declared and not here yet (answered no, not declared again)
     uint64_t cacheNameless =
         0;  // cached but nameless entries declared anyway (the offer is the only source of the name)
 };
@@ -155,6 +156,10 @@ private:
     std::vector<uint32_t> list_;  // ordinal -> id
     std::unordered_set<uint32_t> known_;
     std::deque<Decl> declQ_;
+    // Ids declared (queued or sent) and not stored yet. A reader that asks for a file that has not arrived is told no and
+    // waits; it must not declare the file again, or a caller that asks every frame fills the queue with copies that DD then
+    // sends all over again (a phone showed a queue of 54477 entries behind a list of 4095).
+    std::unordered_set<uint32_t> declared_;
     void requeueFront(const std::vector<Decl>& decls);
     std::deque<Batch> out_;  // sent ResourceDeclare frames not yet settled, oldest first (DD answers in this order)
     uint64_t seq_ = 0;

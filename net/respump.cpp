@@ -76,6 +76,7 @@ void ResourcePump::onResList(ByteSpan body) {
             st_.cacheNameless++;
         }
         declQ_.push_back({ord, id, false});
+        declared_.insert(id);
     }
     pump();
 }
@@ -310,6 +311,7 @@ bool ResourcePump::storeFile(uint32_t id, ByteSpan data, const std::string& name
         st_.alreadyHeld++;
         rs_->put(id, name, data);
         stored_[id] = name;
+        declared_.erase(id);
         return true;
     }
     if (!rs_->put(id, name, data)) {
@@ -319,10 +321,14 @@ bool ResourcePump::storeFile(uint32_t id, ByteSpan data, const std::string& name
     st_.bytesStored += data.size();
     st_.verified++;
     stored_[id] = name;
+    declared_.erase(id);
     return true;
 }
 
-void ResourcePump::declare(uint32_t ordinal, uint32_t id) { declQ_.push_back({ordinal, id, false}); }
+void ResourcePump::declare(uint32_t ordinal, uint32_t id) {
+    declQ_.push_back({ordinal, id, false});
+    declared_.insert(id);
+}
 
 bool ResourcePump::readStored(uint32_t id, Bytes& data) {
     std::string nm;
@@ -331,6 +337,12 @@ bool ResourcePump::readStored(uint32_t id, Bytes& data) {
         if (it != stored_.end() && it->second.empty())
             it->second = nm;  // a cache hit's name fills a blank, never overwrites the world's
         return true;
+    }
+    // Declared and on its way: not here yet. Say no and let the caller ask again later; declaring it again would send it
+    // again for every ask.
+    if (declared_.count(id)) {
+        st_.waitingReads++;
+        return false;
     }
     // Vanished or failed verification (now deleted): declare it again so the wire path fetches it.
     stored_.erase(id);

@@ -605,6 +605,46 @@ private slots:
         QCOMPARE(warm2.count(C2S::ResourceDeclare), 0);
     }
 
+    // The map asks for every icon file it lacks on every scene it prepares. A file that is declared and on its way is not
+    // here yet, and asking again must not declare it again: a phone's queue grew to 54477 copies behind a list of 4095, and
+    // DD sent each copy's bytes over again, so the files the scene waited for arrived late or never.
+    void asking_for_a_file_on_its_way_does_not_declare_it_again() {
+        QTemporaryDir td;
+        Rig r(td.path().toStdString() + "/rsc");
+        Bytes a = bigFile(30);
+        Bytes list = listOf({resId(a)});
+        std::vector<uint32_t> ids{resId(a)};
+        for (uint32_t i = 0; i < 400; i++) {
+            ids.push_back(0x30000000u + i * 7919u);
+            putLe32(list, ids.back());
+            list.push_back(3);
+        }
+        r.p->onResList(list);
+        const size_t pendingBefore = r.p->pending();
+        const int declaresBefore = r.count(C2S::ResourceDeclare);
+        QCOMPARE(pendingBefore, size_t(401));
+        Bytes out;
+        for (int frame = 0; frame < 2000; ++frame)
+            for (size_t i = 0; i < 96; ++i) QVERIFY(!r.p->readStored(ids[i], out));
+        QCOMPARE(r.p->pending(), pendingBefore);  // not one copy more
+        QCOMPARE(r.count(C2S::ResourceDeclare), declaresBefore);
+        QCOMPARE(r.p->stats().cacheRedeclared, uint64_t(0));
+        QCOMPARE(r.p->stats().waitingReads, uint64_t(2000 * 96));
+        // What was asked for still jumps the queue, once, and arrives.
+        r.p->prioritize({ids.begin(), ids.begin() + 96});
+        QVERIFY(r.p->queued() + r.p->inFlight() <= pendingBefore);
+        r.serve(a, "a.dmi");
+        QVERIFY(r.p->readStored(resId(a), out));
+        QCOMPARE(out, a);
+        // Stored, then lost from the disk: that is a vanished file, and it is declared again, once.
+        fs::remove(RscStore::pathFor(td.path().toStdString() + "/rsc", resId(a)));
+        const int declares = r.count(C2S::ResourceDeclare);
+        QVERIFY(!r.p->readStored(resId(a), out));
+        QCOMPARE(r.p->stats().cacheRedeclared, uint64_t(1));
+        QVERIFY(!r.p->readStored(resId(a), out));
+        QCOMPARE(r.p->stats().cacheRedeclared, uint64_t(1));  // the second ask waits for the first
+        Q_UNUSED(declares);
+    }
     void corrupted_cache_entry_falls_back_to_the_wire() {
         QTemporaryDir td;
         std::string d = td.path().toStdString() + "/rsc";

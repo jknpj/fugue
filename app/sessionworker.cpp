@@ -240,7 +240,10 @@ void SessionWorker::run() {
 }
 
 void SessionWorker::noteSessionEnd(const std::string& line) {
-    std::fprintf(stderr, "[session] ended %s\n", line.c_str());
+    if (line == "started")
+        std::fprintf(stderr, "[session] started\n");
+    else
+        std::fprintf(stderr, "[session] ended %s\n", line.c_str());
     if (sessionLog_.empty()) return;
     std::error_code ec;
     const char* mode = std::filesystem::file_size(sessionLog_, ec) > (1u << 20) ? "w" : "a";
@@ -254,6 +257,9 @@ void SessionWorker::noteSessionEnd(const std::string& line) {
 }
 
 net::SessionEnding SessionWorker::runSession(net::Session& s, bool first, bool afterReboot) {
+    // A run the system kills (swiping the app away, the low-memory killer) never reaches the line that ends it: log the
+    // start too, so session.log shows that it ran.
+    noteSessionEnd("started");
     ++mapSession_;
     ++sessionGen_;
     ++mapMenuToken_;
@@ -1506,6 +1512,15 @@ net::SessionEnding SessionWorker::runSession(net::Session& s, bool first, bool a
                     d.resStored = s.resources().storedCount();
                     d.resPending = s.resources().pending();
                     d.resUnverified = s.resources().stats().unverified;
+                    {
+                        const auto& rs = s.resources().stats();
+                        d.resDeclared = rs.declared;
+                        d.resExpired = rs.declExpired;
+                        d.resSkipped = rs.declSkipped;
+                        d.resWaiting = rs.waitingReads;
+                        d.resBytes = rs.bytesStored;
+                        d.resDataFrames = rs.dataFrames;
+                    }
                     d.resMissing = mapMissingResources.size();
                     shell::mapdiag::worker(d);
                 }
