@@ -1213,10 +1213,23 @@ void SkinWindow::apply(const skin::SkinSnapshot& s) {
             }
         }
     }
-    if (nativeStatusToolbar_ && statusApplied_ && statusShow_) {
+    if (statusApplied_ && statusShow_) {
         const int rowBottom = std::max(statusShow_->geometry().bottom(),
                                        statusHide_ && statusHide_->isVisible() ? statusHide_->geometry().bottom()
                                                                                : statusShow_->geometry().bottom()) + 1;
+        int footerTop = height();
+        if (s.file) {
+            if (const skin::Block* main = skin::findMainWindow(*s.file)) {
+                for (const skin::Control& c : s.tree.controls) {
+                    if (c.window != main->name || c.type != "INPUT" || !c.top.empty() || !c.visible || c.offPane ||
+                        c.rect.empty())
+                        continue;
+                    const auto input = widgets_.find(c.window + "." + c.name);
+                    if (input != widgets_.end() && input->second->isVisible())
+                        footerTop = std::min(footerTop, input->second->geometry().top());
+                }
+            }
+        }
         for (const skin::Control& c : s.tree.controls) {
             if (c.type != "BROWSER" || !skin::nameHas(c.name, {"chat", "output"}) || c.rect.empty()) continue;
             const std::string controlKey = c.window + "." + c.name;
@@ -1226,6 +1239,11 @@ void SkinWindow::apply(const skin::SkinSnapshot& s) {
             const int shift = rowBottom - browser.y();
             browser.setY(rowBottom);
             browser.setHeight(std::max(0, browser.height() - shift));
+            // The native WebView is a foreign-window overlay, so QWidget clipping alone cannot
+            // protect the bottom-anchored native chat input/footer while this pane is collapsed.
+            // Use the live main-window INPUT geometry as the footer boundary and shorten the
+            // actual browser widget bounds before Qt projects them to the Android view.
+            browser.setHeight(std::max(0, std::min(browser.height(), footerTop - browser.y())));
             it->second->setGeometry(browser);
         }
     }

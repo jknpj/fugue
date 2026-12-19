@@ -77,27 +77,61 @@ std::string vgCompactSkinFixture() {
     elem "mainvsplit"
         type = CHILD
         pos = 0,0
-        size = 834x375
+        size = 834x351
         anchor1 = 0,0
         anchor2 = 100,100
         left = "mapwindow"
         right = "rpane"
         splitter = 50
         is-vert = true
+    elem "input"
+        type = INPUT
+        pos = 3,355
+        size = 437x20
+        anchor1 = 0,100
+        anchor2 = 100,100
+    elem "saybutton"
+        type = BUTTON
+        pos = 520,355
+        size = 40x20
+        anchor1 = 100,100
+        anchor2 = none
+        text = "Chat"
+    elem "mebutton"
+        type = BUTTON
+        pos = 480,355
+        size = 40x20
+        anchor1 = 100,100
+        anchor2 = none
+        text = "Me"
+    elem "oocbutton"
+        type = BUTTON
+        pos = 440,355
+        size = 40x20
+        anchor1 = 100,100
+        anchor2 = none
+        text = "OOC"
+    elem "hotkey_toggle"
+        type = BUTTON
+        pos = 560,355
+        size = 80x20
+        anchor1 = 100,100
+        anchor2 = none
+        text = "Hotkey Toggle"
 window "mapwindow"
     elem "mapwindow"
         type = MAIN
-        size = 417x375
+        size = 417x351
         is-pane = true
 window "rpane"
     elem "rpane"
         type = MAIN
-        size = 417x375
+        size = 417x351
         is-pane = true
     elem "rpanewindow"
         type = CHILD
         pos = 0,30
-        size = 417x345
+        size = 417x321
         anchor1 = 0,0
         anchor2 = 100,100
         left = "infowindow"
@@ -157,18 +191,18 @@ window "rpane"
 window "infowindow"
     elem "infowindow"
         type = MAIN
-        size = 417x345
+        size = 417x321
         is-pane = true
     elem "info"
         type = INFO
         pos = 0,0
-        size = 417x345
+        size = 417x321
         anchor1 = 0,0
         anchor2 = 100,100
 window "outputwindow"
     elem "outputwindow"
         type = MAIN
-        size = 417x345
+        size = 417x321
         is-pane = true
     elem "browseroutput"
         type = BROWSER
@@ -1257,8 +1291,14 @@ window "chatpane"
         auto* text = qobject_cast<QPushButton*>(w.controlWidget("rpane.textb"));
         auto* infoMode = qobject_cast<QPushButton*>(w.controlWidget("rpane.infob"));
         auto* menu = qobject_cast<QPushButton*>(w.compactMenuButton("rpane.wikib"));
+        auto* input = w.controlWidget("main.input");
+        auto* say = qobject_cast<QPushButton*>(w.controlWidget("main.saybutton"));
+        auto* me = qobject_cast<QPushButton*>(w.controlWidget("main.mebutton"));
+        auto* ooc = qobject_cast<QPushButton*>(w.controlWidget("main.oocbutton"));
+        auto* hotkey = qobject_cast<QPushButton*>(w.controlWidget("main.hotkey_toggle"));
         QVERIFY(info);
         QVERIFY(chat);
+        QVERIFY(input && say && me && ooc && hotkey);
         QVERIFY(text);
         QVERIFY(infoMode);
         QVERIFY(menu);
@@ -1304,8 +1344,15 @@ window "chatpane"
         auto* collapse = w.findChild<QPushButton*>("statusHideButton");
         QVERIFY(status);
         QVERIFY(collapse);
+        auto assertChatAboveFooter = [&] {
+            const int footerTop = std::min({input->geometry().top(), say->geometry().top(), me->geometry().top(),
+                                            ooc->geometry().top(), hotkey->geometry().top()});
+            qInfo() << "actual-DMF browser/footer bounds" << chat->geometry() << "footerTop" << footerTop;
+            QVERIFY2(chat->geometry().bottom() < footerTop,
+                     "actual-DMF chat/WebView must end before the native input and chat-button footer");
+        };
         int leftMargin = -1, rightMargin = -1;
-        auto checkToolbarCentered = [&](bool collapsed) {
+        auto checkToolbarCentered = [&](bool collapsed, bool checkRowGeometry = true) {
             fugue::skin::Rect pane;
             for (const fugue::skin::Splitter& splitter : w.live()->snapshot().tree.splitters)
                 if (splitter.path == "rpane.rpanewindow") pane = splitter.box;
@@ -1317,10 +1364,12 @@ window "chatpane"
             } else {
                 QVERIFY(collapse->isHidden());
             }
-            QCOMPARE(text->y(), infoMode->y());
-            QCOMPARE(text->y(), menu->y());
-            QCOMPARE(text->y(), status->y());
-            if (!collapsed) QCOMPARE(text->y(), collapse->y());
+            if (checkRowGeometry) {
+                QCOMPARE(text->y(), infoMode->y());
+                QCOMPARE(text->y(), menu->y());
+                QCOMPARE(text->y(), status->y());
+                if (!collapsed) QCOMPARE(text->y(), collapse->y());
+            }
             leftMargin = group.left() - pane.x0;
             rightMargin = pane.x1 - (group.right() + 1);
             QVERIFY2(leftMargin >= 0 && rightMargin >= 0, "shared toolbar must stay inside the live right-pane bounds");
@@ -1329,10 +1378,12 @@ window "chatpane"
                                     .arg(leftMargin).arg(rightMargin)));
             qInfo() << "vg DMF shared-row margins" << (collapsed ? "collapsed" : "expanded")
                     << leftMargin << rightMargin;
-            QCOMPARE(infoMode->x() - (text->x() + text->width()), 4);
-            QCOMPARE(menu->x() - (infoMode->x() + infoMode->width()), 3);
-            QCOMPARE(status->x() - (menu->x() + menu->width()), 4);
-            if (!collapsed) QCOMPARE(collapse->x() - (status->x() + status->width()), 4);
+            if (checkRowGeometry) {
+                QCOMPARE(infoMode->x() - (text->x() + text->width()), 4);
+                QCOMPARE(menu->x() - (infoMode->x() + infoMode->width()), 3);
+                QCOMPARE(status->x() - (menu->x() + menu->width()), 4);
+                if (!collapsed) QCOMPARE(collapse->x() - (status->x() + status->width()), 4);
+            }
         };
         if (!shots.isEmpty()) QVERIFY(w.grab().save(QDir(shots).filePath("vg-dmf-row-expanded-current.png")));
         const QPoint menuTop = menu->mapTo(&w, QPoint(0, 0));
@@ -1361,6 +1412,7 @@ window "chatpane"
                                         collapse->geometry().bottom(), text->geometry().bottom(),
                                         infoMode->geometry().bottom()}) + 1;
         QVERIFY(chat->geometry().top() >= rowBottom);
+        assertChatAboveFooter();
         QSignalSpy tabRequested(&w, &SkinWindow::statTabRequested);
         status->click();
         auto* popup = w.findChild<QWidget*>("compactPopup");
@@ -1375,8 +1427,11 @@ window "chatpane"
         w.setStatView(view);
         QCOMPARE(status->text(), QStringLiteral("Faction"));
         if (!shots.isEmpty()) QVERIFY(w.grab().save(QDir(shots).filePath("vg-dmf-row-expanded.png")));
+        const QRect expandedChatBounds = chat->geometry();
         collapse->click();
         QTRY_VERIFY_WITH_TIMEOUT(w.statusCollapsedNow(), 3000);
+        if (!shots.isEmpty()) QVERIFY(w.grab().save(QDir(shots).filePath("vg-dmf-chat-collapsed.png")));
+        assertChatAboveFooter();
         QVERIFY(status->isVisible());
         QVERIFY(!collapse->isVisible());
         QVERIFY(!info->isVisible());
@@ -1397,19 +1452,30 @@ window "chatpane"
         QCOMPARE(menu->height(), nativeRowHeight);
         QCOMPARE(status->height(), nativeRowHeight);
         QCOMPARE(chat->geometry().top(), status->geometry().bottom() + 1);
+        assertChatAboveFooter();
         checkToolbarCentered(true);
         if (!shots.isEmpty()) QVERIFY(w.grab().save(QDir(shots).filePath("vg-dmf-row-collapsed-resized.png")));
         QVERIFY(w.live()->setSplitter("main.mainvsplit", 45));
         w.syncFromLive();
         checkToolbarCentered(true);
         QCOMPARE(chat->geometry().top(), status->geometry().bottom() + 1);
+        assertChatAboveFooter();
         if (!shots.isEmpty()) QVERIFY(w.grab().save(QDir(shots).filePath("vg-dmf-row-collapsed-main-split-45.png")));
         QVERIFY(w.live()->setSplitter("main.mainvsplit", 50));
         w.syncFromLive();
+        w.resize(400, 800);  // orientation-shaped resize: keep the chat above the live footer
+        w.syncFromLive();
+        assertChatAboveFooter();
+        w.resize(834, 375);  // return to the original layout before verifying expanded geometry
+        w.syncFromLive();
+        checkToolbarCentered(true, false);
+        assertChatAboveFooter();
         QVERIFY(!chat->geometry().intersects(QRect(status->geometry().topLeft(), status->geometry().size())));
         if (!shots.isEmpty()) QVERIFY(w.grab().save(QDir(shots).filePath("vg-dmf-row-collapsed.png")));
         status->click();
         QTRY_VERIFY_WITH_TIMEOUT(!w.statusCollapsedNow(), 3000);
+        assertChatAboveFooter();
+        QCOMPARE(chat->geometry(), expandedChatBounds);
         QVERIFY(info->isVisible());
         QVERIFY(info->tabButton()->isHidden());
         QCOMPARE(status->text(), QStringLiteral("Faction"));
