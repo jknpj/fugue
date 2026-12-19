@@ -42,7 +42,7 @@ function isActive(el) {
 function tabsOf(c) {
   var out = [];
   if (c.classList && c.classList.contains('StatTabBackground')) {  // the tgui panel's strip: Buttons (wrap) or Tabs (scroll)
-    var all = c.querySelectorAll('.Tabs__tab, .Button');
+    var all = c.querySelectorAll('.Tabs__Tab, .Tabs__tab, .Button');
     for (var j = 0; j < all.length; j++) {
       if (!norm(all[j].textContent)) continue;
       var up = all[j].parentElement && all[j].parentElement.closest('.Tabs__tab');  // a Button inside a Tabs__tab is the same tab
@@ -375,14 +375,18 @@ function readPalette() {
   var bg = opaqueBg(sec);
   // Last fallback only: the OS scheme, when the page paints nothing opaque at all.
   if (!bg) bg = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? { r: 32, g: 32, b: 32 } : { r: 238, g: 238, b: 238 };
-  var active = document.querySelector('.StatTabBackground .Button--selected, .StatTabBackground .Tab--selected, .StatTabBackground .Tabs__tab.Tab--selected, .StatTabBackground .selected');
+  var active = document.querySelector('.StatTabBackground .Button--selected, .StatTabBackground .Tab--selected, .StatTabBackground .Tabs__Tab.Tab--selected, .StatTabBackground .Tabs__tab.Tab--selected, .StatTabBackground .selected');
   var acc = active ? parseColor(getComputedStyle(active).backgroundColor) : null;
   if (!acc || acc.a < 0.5) acc = bg;
   return { bg: css(bg), fg: readable(bg), accent: css(acc), accentFg: readable(acc) };
 }
 function applyPalette() {
   if (!panelMode) return;
-  palette = readPalette();
+  var p = readPalette();
+  var key = p.bg + '|' + p.fg + '|' + p.accent + '|' + p.accentFg;
+  if (palette && palette.key === key) return;  // nothing changed: no writes
+  p.key = key;
+  palette = p;
   if (bar) { bar.style.background = palette.bg; bar.style.color = palette.fg; }
   var items = [label, toggle, restoreBtn, chatBtn];
   for (var i = 0; i < items.length; i++) {
@@ -411,7 +415,7 @@ function watchTheme() {
 function layoutStrip(c) {
   if (!c) return;
   force(c, 'height', '46px'); force(c, 'min-height', '46px'); force(c, 'max-height', '46px');
-  force(c, 'overflow', 'hidden'); force(c, 'padding', '0'); force(c, 'margin', '0'); force(c, 'border', '0');
+  force(c, 'overflow', 'hidden'); force(c, 'padding', '0px'); force(c, 'margin', '0px'); force(c, 'border', '0px');
   for (var i = 0; i < c.children.length; i++) force(c.children[i], 'display', 'none');
 }
 function markStack(c) {
@@ -445,20 +449,34 @@ function unmarkStack() {
 }
 // ---- the chat's own tab strip, hidden and driven from the shared row
 function chatStrip() {
-  var scope = markedChat || document.getElementById('react-root') || document.body;
-  var all = scope.querySelectorAll('.Tabs');
-  for (var i = 0; i < all.length; i++)
-    if (all[i].querySelector('.Tabs__tab, .Tab')) return all[i];
+  if (!markedChat) return null;  // no chat marked: never look at the stat strip's own tabs
+  var all = markedChat.querySelectorAll('.Tabs');
+  for (var i = 0; i < all.length; i++) {
+    if (container && container.contains(all[i])) continue;
+    if (all[i].querySelector('.Tabs__Tab, .Tabs__tab, .Tab')) return all[i];
+  }
+  return null;
+}
+// ChatTabs is a Flex holding the Tabs and, in its own Flex item, the "+" button: find that Flex, not just the Tabs' siblings.
+function chatRoot(row) {
+  for (var a = row.parentElement; a && a !== markedChat; a = a.parentElement)
+    if (a.classList && a.classList.contains('Flex')) return a;
+  return row.parentElement;
+}
+function chatPlus(row) {
+  var root = chatRoot(row);
+  if (!root) return null;
+  var bs = root.querySelectorAll('.Button');
+  for (var i = 0; i < bs.length; i++) if (!row.contains(bs[i])) return bs[i];
   return null;
 }
 function chatTabs() {
   var row = chatStrip(), out = [];
   if (!row) return out;
-  var t = row.querySelectorAll('.Tabs__tab, .Tab');
+  var t = row.querySelectorAll('.Tabs__Tab, .Tabs__tab, .Tab');
   for (var i = 0; i < t.length; i++) out.push(t[i]);
-  var sibs = row.parentElement ? row.parentElement.children : [];
-  for (var j = 0; j < sibs.length; j++)
-    if (sibs[j].classList && sibs[j].classList.contains('Button')) out.push(sibs[j]);  // the "+" add tab
+  var plus = chatPlus(row);
+  if (plus) out.push(plus);  // the "+" (new tab) is an entry too
   return out;
 }
 function chatTextOf(el) { return norm(el.textContent) || '+'; }
@@ -467,17 +485,19 @@ function activeChat(tabs) {
     if (/\b(selected|active|current)\b/i.test(cls(tabs[i])) || tabs[i].querySelector('.selected, .active')) return tabs[i];
   return tabs.length ? tabs[0] : null;
 }
+// Hides only the tab strip and its "+": the ping/music/settings buttons are never touched.
 function hideChatTabs() {
   var row = chatStrip();
   if (!row) return false;
   force(row, 'display', 'none');
-  var sibs = row.parentElement ? row.parentElement.children : [];
-  for (var j = 0; j < sibs.length; j++)
-    if (sibs[j].classList && sibs[j].classList.contains('Button')) force(sibs[j], 'display', 'none');
+  var plus = chatPlus(row);
+  if (plus) force(plus, 'display', 'none');
   return true;
 }
 function refreshChat() {
   if (!chatBtn || !chatTextNode) return;
+  if (!markedChat) { chatBtn.style.display = 'none'; return; }  // no chat row identified: no chat dropdown
+  chatBtn.style.display = 'block';
   var tabs = chatTabs(), a = activeChat(tabs);
   var text = a ? chatTextOf(a) : 'Chat';
   if (text === chatText) return;
@@ -519,7 +539,7 @@ function setPanelCollapsed(on, tellHost) {
   if (label) label.style.display = PCOL ? 'none' : 'block';
   if (toggle) toggle.style.display = PCOL ? 'none' : (markedStack ? 'block' : 'none');
   if (restoreBtn) restoreBtn.style.display = PCOL ? 'block' : 'none';
-  if (chatBtn) chatBtn.style.display = 'block';
+  if (chatBtn) chatBtn.style.display = markedChat ? 'block' : 'none';
   if (tellHost) tell(PCOL ? 'panel-collapsed' : 'panel-shown');
   syncBar();
   sendDiag();
@@ -578,6 +598,8 @@ function observeMarks() {
 // Every second and on every page mutation: the page may drop the style element, re-render a strip, or reset a style.
 function keepPanel() {
   if (!panelMode || !container) return;
+  for (var f = forced.length - 1; f >= 0; f--)  // the page threw a node away: nothing to restore on it
+    if (!document.documentElement.contains(forced[f].el)) forced.splice(f, 1);
   var repaired = false;
   if (!panelStyle || !document.documentElement.contains(panelStyle)) { ensureStyle(); repaired = true; }
   layoutStrip(container);

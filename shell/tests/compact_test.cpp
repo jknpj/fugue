@@ -501,10 +501,10 @@ tab_change('Status');
     // The tgui chat panel of NSV / Bee, with the classes its real page has (from the recorded tgui-panel bundle): the Stat
     // strip in .StatTabBackground, a thin drag handle (a Divider and its number input) and the chat Stack with its Tabs.
     static QString tguiPanelHtml() {
-        return R"(<html><body style="margin:0;height:100vh"><div id="react-root" style="height:100vh"><div class="theme-light"><div class="Layout Window" style="height:100%">
+        return R"(<!doctype html><html><body style="margin:0;height:100vh"><div id="react-root" style="height:100vh"><div class="theme-light" style="height:100%"><div class="Layout Window" style="height:100%"><div style="height:100%">
 <div class="Stack Stack--vertical Flex" id="statstack" style="height:60%"><div class="Flex__item"><div class="StatTabBackground"><div class="Section"><div class="Section__rest"><div class="Section__content" id="tabs"></div></div></div></div></div><div><div class="StatBackground">rows</div></div></div>
 <div id="drag" style="height:10px"><div class="color-bg-grey"><div class="Divider Divider--horizontal"></div><input class="NumberInput__input"></div></div>
-<div class="Stack Stack--vertical Flex" id="chatstack" style="height:40%"><div class="Stack__item Flex__item"><div class="Section"><div class="Section__rest"><div class="Section__content"><div class="Stack Stack--horizontal Flex"><div class="Stack__item Flex__item"><div class="Tabs Tabs--horizontal"><div class="Tab Tabs__Tab Tab--selected" id="chattab">Common</div></div><div class="Button Button--color--transparent" id="chatooc"><div class="Button__content">OOC</div></div></div></div></div></div></div></div><div class="Stack__item Flex__item" id="chatping"><div class="Button Button--color--grey"><div class="Button__content">P</div></div></div><div class="Stack__item Flex__item" id="chatsettings"><div class="Button Button--color--default"><div class="Button__content">S</div></div></div><div class="Stack__item Flex__item"><div class="Section Section--fill Section--fitted">chat lines</div></div></div>
+<div class="Stack Stack--vertical Flex" id="chatstack" style="height:40%"><div class="Stack__item Flex__item"><div class="Section"><div class="Section__rest"><div class="Section__content"><div class="Stack Stack--horizontal Flex"><div class="Stack__item Flex__item"><div class="Flex"><div class="Flex__item"><div class="Tabs Tabs--horizontal"><div class="Tab Tabs__Tab Tab--selected" id="chattab">Main</div><div class="Tab Tabs__Tab" id="chattab2">OOC</div></div></div><div class="Flex__item"><div class="Button Button--color--transparent" id="chatadd"><div class="Button__content">+</div></div></div></div></div><div class="Stack__item Flex__item" id="chatping"><div class="Button Button--color--grey"><div class="Button__content">P</div></div></div><div class="Stack__item Flex__item" id="chatmusic"><div class="Button Button--color--grey"><div class="Button__content">M</div></div></div><div class="Stack__item Flex__item" id="chatsettings"><div class="Button Button--color--default"><div class="Button__content">S</div></div></div></div></div></div></div></div><div class="Stack__item Flex__item"><div class="Section Section--fill Section--fitted">chat lines</div></div></div>
 </div></div></div>
 <script>window.picked=[]; var host=document.getElementById('tabs');
 function mk(n){ var b=document.createElement('div'); b.className='Button Button--hasContent Button--color--transparent'+(n==='Status'?' Button--selected':''); var i=document.createElement('div'); i.className='Button__content'; i.textContent=n; b.appendChild(i);
@@ -649,7 +649,7 @@ function mk(n){ var b=document.createElement('div'); b.className='Button Button-
         host.show();
         auto* pane = loadPage(&host, tguiPanelHtml());
         pane->setGeometry(0, 0, 380, 420);
-        eval(pane, "window.chatPicked=[]; document.getElementById('chattab').addEventListener('click', function(){ window.chatPicked.push('Common'); }); document.getElementById('chatooc').addEventListener('click', function(){ window.chatPicked.push('OOC'); });");
+        eval(pane, "window.chatPicked=[]; ['chattab','chattab2','chatadd','chatping','chatmusic','chatsettings'].forEach(function(id){ document.getElementById(id).addEventListener('click', function(){ window.chatPicked.push(id); }); });");
         eval(pane, statTabsCompactScript(true));
         QTRY_VERIFY_WITH_TIMEOUT(eval(pane, "!!document.getElementById('fugue-compact-tabs')").toBool(), 8000);
         // one row, about 46 px, the two dropdowns side by side and not overlapping
@@ -657,14 +657,14 @@ function mk(n){ var b=document.createElement('div'); b.className='Button Button-
         const int leftRight = eval(pane, "Math.round(document.querySelector('#fugue-compact-tabs button').getBoundingClientRect().right)").toInt();
         const int chatLeft = eval(pane, "Math.round(document.getElementById('fugue-compact-chat-tabs').getBoundingClientRect().left)").toInt();
         QVERIFY(chatLeft >= leftRight);
-        QCOMPARE(eval(pane, "document.getElementById('fugue-compact-chat-tabs').textContent").toString(), QString("Common"));  // the active chat tab
+        QCOMPARE(eval(pane, "document.getElementById('fugue-compact-chat-tabs').textContent").toString(), QString("Main"));  // the active chat tab
         // the chat's own tab row is hidden but in the DOM; its dropdown clicks them
         QCOMPARE(eval(pane, "getComputedStyle(document.querySelector('#chatstack .Tabs')).display").toString(), QString("none"));
-        QCOMPARE(eval(pane, "document.querySelectorAll('#chatstack .Tabs__tab').length").toInt(), 1);
+        QCOMPARE(eval(pane, "document.querySelectorAll('#chatstack .Tabs__Tab').length").toInt(), 2);
         eval(pane, "document.getElementById('fugue-compact-chat-tabs').click()");
-        QCOMPARE(eval(pane, "document.querySelectorAll('#fugue-compact-list div div').length").toInt(), 2);  // Common and OOC
-        eval(pane, "Array.from(document.querySelectorAll('#fugue-compact-list div div')).find(function(r){return r.textContent==='OOC'}).click()");
-        QTRY_VERIFY_WITH_TIMEOUT(eval(pane, "window.chatPicked.indexOf('OOC') >= 0").toBool(), 4000);
+        QCOMPARE(eval(pane, "document.querySelectorAll('#fugue-compact-list div div').length").toInt(), 3);  // Main, OOC and +
+        eval(pane, "Array.from(document.querySelectorAll('#fugue-compact-list div div')).find(function(r){return r.textContent==='+'}).click()");
+        QTRY_VERIFY_WITH_TIMEOUT(eval(pane, "window.chatPicked.indexOf('chatadd') >= 0").toBool(), 4000);  // the real + button was clicked
         // the ping and settings buttons stay visible and are not under the row
         QVERIFY(eval(pane, "document.getElementById('chatping').getBoundingClientRect().top >= document.getElementById('fugue-compact-tabs').getBoundingClientRect().bottom").toBool());
         QVERIFY(eval(pane, "document.getElementById('chatsettings').getBoundingClientRect().height > 0").toBool());
@@ -817,12 +817,16 @@ function mk(n){ var b=document.createElement('div'); b.className='Button Button-
         host.show();
         QString html = tguiPanelHtml();
         html.replace("<div id=\"drag\" style=\"height:10px\"><div class=\"color-bg-grey\"><div class=\"Divider Divider--horizontal\"></div><input class=\"NumberInput__input\"></div></div>", "<div id=\"drag\" style=\"height:60px\">drag text</div>");
+        // a Tabs strip in the stat panel too: with no chat marked, the chat dropdown must not take it
+        html.replace("<div class=\"Section__content\" id=\"tabs\"></div>", "<div class=\"Section__content\" id=\"tabs\"><div class=\"Tabs\"><div class=\"Tab Tabs__Tab Tab--selected\">Status</div></div></div>");
         auto* pane = loadPage(&host, html);
         pane->setGeometry(0, 0, 380, 420);
         eval(pane, statTabsCompactScript(true, false, false));
         QTRY_VERIFY_WITH_TIMEOUT(eval(pane, "!!document.getElementById('fugue-compact-tabs')").toBool(), 8000);
         QCOMPARE(eval(pane, "document.querySelectorAll('[data-fugue-stat]').length").toInt(), 0);
         QCOMPARE(eval(pane, "getComputedStyle(document.getElementById('fugue-compact-status-toggle')).display").toString(), QString("none"));
+        QVERIFY(eval(pane, "getComputedStyle(document.querySelector('.StatTabBackground .Tabs')).display").toString() != "none");  // not taken for the chat
+        QCOMPARE(eval(pane, "getComputedStyle(document.getElementById('fugue-compact-chat-tabs')).display").toString(), QString("none"));  // no chat row: no chat dropdown
         delete pane;
     }
     // The Stat strip mounts only after the first stat payload, long after the page loaded: it is still folded.
@@ -1045,7 +1049,7 @@ window "chatpane"
         compact::init(QString());
         compact::setServer(QString());
     }
-    // The line is written to the state dir, so the next run's Logs -> Copy still shows it (as map diag does).
+    // The line is written to the state dir, so the next run's Logs -> Copy still shows it (as map diag does), sanitised.
     void theDiagIsKeptAcrossRuns() {
         QTemporaryDir dir;
         const QString path = dir.filePath("compactdiag.txt");
@@ -1057,6 +1061,18 @@ window "chatpane"
         compactdiag::setPersistPath(path);       // ... and reads the previous run's line
         QVERIFY(compactdiag::section().contains("previous run"));
         QVERIFY(compactdiag::section().contains("div.StatTabBackground"));
+        QVERIFY(!QFile::exists(path));           // read once, so it can never be shown as an older run's
+        compactdiag::setPersistPath(QString());
+        // what is read is sanitised like what is written
+        QFile raw(path);
+        QVERIFY(raw.open(QIODevice::WriteOnly));
+        raw.write(("1000\nfirst\r\nsecond" + QString(400, QLatin1Char('A'))).toUtf8());
+        raw.close();
+        compactdiag::setPersistPath(path);
+        const QString sec = compactdiag::section();
+        QVERIFY(sec.contains("firstsecond"));
+        QVERIFY(!sec.contains(QLatin1Char('\r')));
+        QVERIFY(!sec.contains(QString(301, QLatin1Char('A'))));
         compactdiag::setPersistPath(QString());
     }
     // The page's diag op is kept as the latest line (compact mode only): one line, CR/LF removed, 300 chars at most.
