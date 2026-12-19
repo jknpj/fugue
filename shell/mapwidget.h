@@ -46,6 +46,7 @@ public:
     void setMetricsVisible(bool visible);
     bool metricsVisible() const;
     QSize viewSize() const { return viewSize_; }
+    QSize sceneSize() const { return source_.size(); }
     // The graphics backend the widget is drawing with ("D3D11", "OpenGL", "Metal", "Vulkan"); empty before its
     // first frame.
     QString createdBackend() const;

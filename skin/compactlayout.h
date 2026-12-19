@@ -4,8 +4,10 @@
 #include "skin/layout.h"
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <initializer_list>
 #include <cstdlib>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -190,6 +192,87 @@ struct StatusSplit {
     bool vert = true;
     bool found = false;
 };
+
+struct MapChatSplit {
+    std::string path;
+    bool mapFirst = true;
+    bool found = false;
+    double frac = 0.5;
+    Rect box;
+    int divider = 0;
+};
+
+// Autofit is connection-scoped. A real drag opts out until the next skin/session
+// connection; layout-driven splitter updates never touch this state.
+struct MapAutoFitState {
+    bool manuallyAdjusted = false;
+    void reconnect() { manuallyAdjusted = false; }
+    void skinLoadResult(bool succeeded) {
+        if (succeeded) reconnect();
+    }
+    void userDragged() { manuallyAdjusted = true; }
+    bool enabled(bool compact) const { return compact && !manuallyAdjusted; }
+};
+
+inline MapChatSplit mapChatSplitter(const std::vector<Splitter>& splitters, const std::vector<PaneControl>& controls,
+                                    const std::string& mapId) {
+    auto lower = [](std::string v) {
+        for (char& c : v) c = char(std::tolower(static_cast<unsigned char>(c)));
+        return v;
+    };
+    const std::string wanted = lower(mapId);
+    auto isMap = [&](const PaneControl& c) {
+        return c.type == "MAP" && lower(c.name) == wanted;
+    };
+    auto isChat = [](const PaneControl& c) {
+        if (c.type == "OUTPUT") return true;
+        if (c.type != "BROWSER") return false;
+        std::string name = c.name;
+        for (char& ch : name) ch = char(std::tolower(static_cast<unsigned char>(ch)));
+        return name.find("chat") != std::string::npos || name.find("output") != std::string::npos;
+    };
+    auto inSide = [](const Splitter& sp, bool first, const PaneControl& c) {
+        if (c.top != sp.top || c.rect.empty()) return false;
+        const int x = (c.rect.x0 + c.rect.x1) / 2, y = (c.rect.y0 + c.rect.y1) / 2;
+        if (sp.vert)
+            return (first ? x >= sp.box.x0 && x < sp.rect.x0 : x >= sp.rect.x1 && x < sp.box.x1) &&
+                   y >= sp.box.y0 && y < sp.box.y1;
+        return (first ? y >= sp.box.y0 && y < sp.rect.y0 : y >= sp.rect.y1 && y < sp.box.y1) &&
+               x >= sp.box.x0 && x < sp.box.x1;
+    };
+    for (const Splitter& sp : splitters) {
+        if (!sp.top.empty() || !sp.vert || sp.rect.empty()) continue;
+        bool mapFirst = false, chatSecond = false, mapSecond = false, chatFirst = false;
+        for (const PaneControl& c : controls) {
+            mapFirst = mapFirst || (isMap(c) && inSide(sp, true, c));
+            mapSecond = mapSecond || (isMap(c) && inSide(sp, false, c));
+            chatFirst = chatFirst || (isChat(c) && inSide(sp, true, c));
+            chatSecond = chatSecond || (isChat(c) && inSide(sp, false, c));
+        }
+        if (mapFirst && chatSecond && !(mapSecond && chatFirst))
+            return {sp.path, true, true, sp.frac, sp.box, sp.rect.dx()};
+        if (mapSecond && chatFirst && !(mapFirst && chatSecond))
+            return {sp.path, false, true, sp.frac, sp.box, sp.rect.dx()};
+    }
+    return {};
+}
+
+// Return the map side's CHILD percentage, constrained to leave a usable chat
+// column and map column. No result means the window is too narrow to fit safely.
+inline std::optional<double> mapFitSplitterPercent(const MapChatSplit& split, double sceneAspect,
+                                                    int mapHeight, int minMapWidth = 120, int minChatWidth = 120) {
+    if (!split.found || split.box.dx() <= 0 || mapHeight <= 0 || !std::isfinite(sceneAspect) ||
+        sceneAspect <= 0 || minMapWidth < 0 || minChatWidth < 0)
+        return {};
+    const int available = split.box.dx() - std::max(0, split.divider);
+    if (available < minMapWidth + minChatWidth) return {};
+    const double wanted = double(mapHeight) * sceneAspect;
+    if (!std::isfinite(wanted)) return {};
+    const int mapWidth =
+        int(std::lround(std::clamp(wanted, double(minMapWidth), double(available - minChatWidth))));
+    const double mapFraction = double(mapWidth) / available;
+    return (split.mapFirst ? mapFraction : 1.0 - mapFraction) * 100.0;
+}
 
 // Compact mode keeps the collapsed-pane restore target in a row before the native chat surface.
 // Work in skin coordinates and never return a negative height.

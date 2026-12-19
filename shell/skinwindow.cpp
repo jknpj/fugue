@@ -29,6 +29,7 @@
 #include <QTabBar>
 #include <QToolButton>
 #include <QMetaObject>
+#include <QTimer>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPixmap>
@@ -434,7 +435,13 @@ QSize SkinWindow::designSize() const {
 
 QString SkinWindow::loadSkin(const std::string& dmf) {
     std::string err = live_->load(dmf);
+    mapAutoFit_.skinLoadResult(err.empty());
     if (!err.empty()) return QString::fromStdString(err);
+    mapAutoFitPath_.clear();
+    ++mapAutoFitEpoch_;
+    ++mapAutoFitToken_;
+    mapAutoFitQueued_ = false;
+    mapAutoFitCacheValid_ = false;
     // Size the client from the window (or the design size before the first resize), then build from one snapshot.
     skin::SkinSnapshot s = live_->snapshot();
     int w = width() > 1 ? width() : 0, h = height() > 1 ? height() : 0;
@@ -551,7 +558,10 @@ QWidget* SkinWindow::makeWidget(const skin::Control& c) {
                               [this](const MapPointer& p) { emit mapPointer(p); });
         grid->setMetricsVisible(mapMetricsVisible_ && defaultMap);
         grid->setViewSize(defaultMap ? mapViewSize_ : QSize(1, 1));
-        grid->presentationChanged = [this] { publishMapSizes(); };
+        grid->presentationChanged = [this] {
+            publishMapSizes();
+            scheduleMapAutoFit();
+        };
         grid->notice = [this](const QString& text, bool error) {
             appendChat({QStringLiteral("<span style=\"color:%1\">%2</span>")
                             .arg(error ? "#ff6060" : "#c8c8c8", text.toHtmlEscaped())});
@@ -974,6 +984,7 @@ void SkinWindow::apply(const skin::SkinSnapshot& s) {
         QWidget*& h = handles_[sp.path];
         if (!h)
             h = new SplitterHandle(this, sp.path, [this](const std::string& path, double pct) {
+                if (mapAutoFit_.enabled(compact_) && path == mapAutoFitPath_) mapAutoFit_.userDragged();
                 live_->setSplitter(path, pct);
                 syncFromLive();
             });
@@ -1087,6 +1098,7 @@ void SkinWindow::apply(const skin::SkinSnapshot& s) {
     updateTitle();
     // Popup visibility/title writes follow the same immutable property snapshot.
     if (host_) host_->syncPopupProps(s.props);
+    scheduleMapAutoFit(true);
 #ifdef Q_OS_ANDROID
     // Last: the splitter handles and runtime BROWSER/MAP panes above were raised, which would put them over a popup
     // sheet (and take its touches). Sheets go back on top of the skin contents.
@@ -1521,6 +1533,7 @@ void SkinWindow::refreshCompact() {
     const bool now = compact::active(QSizeF(width(), clientHeight()));
     if (now == compact_) return;
     compact_ = now;
+    mapAutoFitCacheValid_ = false;
     lastGen_ = static_cast<decltype(lastGen_)>(-1);  // the layout is applied again: rows fold or unfold, the pane comes back
     compact::setPagesActive(now);
     for (StatPanelWidget* sp : infos_) sp->setCompact(now);
@@ -1766,6 +1779,12 @@ void SkinWindow::applyStatusOfferToPages() {
 }
 
 void SkinWindow::compactServerChanged() {
+    mapAutoFit_.reconnect();
+    mapAutoFitPath_.clear();
+    ++mapAutoFitEpoch_;
+    ++mapAutoFitToken_;
+    mapAutoFitQueued_ = false;
+    mapAutoFitCacheValid_ = false;
     const bool wasCollapsed = statusApplied_;
     statusApplied_ = statusPending_ = false;
     if (statusKnown_ && !statusPath_.empty() && compact_ && wasCollapsed && !compact::statusCollapsed())
@@ -1773,6 +1792,57 @@ void SkinWindow::compactServerChanged() {
     // (collapsed on the new server: apply() collapses it, as at startup)
     lastGen_ = static_cast<decltype(lastGen_)>(-1);  // the layout is applied again even though the skin did not change
     if (live_->loaded()) syncFromLive();
+}
+
+void SkinWindow::scheduleMapAutoFit(bool force) {
+    if (!mapAutoFit_.enabled(compact_) || !live_ || !live_->loaded()) {
+        mapAutoFitCacheValid_ = false;
+        return;
+    }
+    auto* map = dynamic_cast<MapWidget*>(map_);
+    if (!map) return;
+    const QSize scene = map->sceneSize();
+    const QSize client(width(), clientHeight());
+    if (!force && mapAutoFitCacheValid_ && mapAutoFitCachedMap_ == map->size() &&
+        mapAutoFitCachedScene_ == scene && mapAutoFitCachedClient_ == client)
+        return;
+    mapAutoFitCacheValid_ = true;
+    mapAutoFitCachedMap_ = map->size();
+    mapAutoFitCachedScene_ = scene;
+    mapAutoFitCachedClient_ = client;
+    const uint64_t revision = ++mapAutoFitRevision_;
+    if (mapAutoFitQueued_) return;
+    std::vector<skin::PaneControl> controls;
+    controls.reserve(snap_.tree.controls.size());
+    for (const skin::Control& c : snap_.tree.controls)
+        if (c.visible && !c.offPane)
+            controls.push_back({c.rect, c.type, c.window + "." + c.name, c.top});
+    const skin::MapChatSplit split =
+        skin::mapChatSplitter(snap_.tree.splitters, controls, live_->defaultMapId());
+    mapAutoFitPath_ = split.found ? split.path : std::string();
+    if (!split.found) return;
+    if (scene.width() <= 0 || scene.height() <= 0) return;  // wait for the first rendered frame
+    const MapPresentationSettings settings = map->presentationSettings();
+    // Fixed zoom/icon-size and deliberate distortion are presentation choices, not
+    // a viewport fit target. Leave them untouched.
+    if (settings.zoom > 0 || settings.iconSize > 0 || !settings.letterbox) return;
+    const auto target = skin::mapFitSplitterPercent(split, double(scene.width()) / scene.height(), map->height());
+    if (!target || std::abs(*target - split.frac * 100.0) < 0.5) return;
+    mapAutoFitQueued_ = true;
+    const uint64_t epoch = mapAutoFitEpoch_;
+    const uint64_t token = ++mapAutoFitToken_;
+    QTimer::singleShot(0, this, [this, path = split.path, percent = *target, epoch, revision, token] {
+        if (token != mapAutoFitToken_) return;
+        mapAutoFitQueued_ = false;
+        if (epoch != mapAutoFitEpoch_ || !mapAutoFit_.enabled(compact_) || !live_ || !live_->loaded()) return;
+        if (revision != mapAutoFitRevision_) {
+            mapAutoFitCacheValid_ = false;
+            scheduleMapAutoFit();
+            return;
+        }
+        live_->setSplitter(path, percent);
+        syncFromLive();
+    });
 }
 
 void SkinWindow::closeCompactPageList() {
@@ -1810,6 +1880,7 @@ void SkinWindow::resizeEvent(QResizeEvent* e) {
         status_->setGeometry(0, std::max(0, height() - bottomInset() - kStatusBarH), width(), kStatusBarH);  // above the keyboard
     if (!live_->loaded()) return;
     refreshCompact();
+    scheduleMapAutoFit(true);
     live_->setClient(width(), clientHeight());
     syncFromLive();
 #ifdef Q_OS_ANDROID

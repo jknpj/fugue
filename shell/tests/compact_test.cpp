@@ -288,6 +288,66 @@ private slots:
         QVERIFY(!fugue::skin::statusSplitter({sp}, vg).found);  // a floating window's splitter is never touched
     }
 
+    void mapAutoFitTargetsSceneAspectAndPreservesChatMinimum() {
+        using namespace fugue::skin;
+        Splitter sp;
+        sp.path = "main.split";
+        sp.vert = true;
+        sp.box = Rect{0, 0, 1000, 600};
+        sp.rect = Rect{498, 0, 502, 600};
+        const std::vector<PaneControl> controls{
+            {Rect{0, 0, 498, 600}, "MAP", "mainwindow.map", ""},
+            {Rect{502, 0, 1000, 600}, "BROWSER", "rpane.chat", ""}};
+        const auto found = mapChatSplitter({sp}, controls, "mainwindow.map");
+        QVERIFY(found.found);
+        QVERIFY(found.mapFirst);
+        QCOMPARE(found.path, std::string("main.split"));
+        const auto pct = mapFitSplitterPercent(found, 1.0, 600);
+        QVERIFY(pct.has_value());
+        // 600 px map width in the 996 px pane extent, leaving the rest for chat.
+        QVERIFY(std::abs(*pct - 100.0 * 600.0 / 996.0) < 0.01);
+
+        auto mapSecond = found;
+        mapSecond.mapFirst = false;
+        const auto reverse = mapFitSplitterPercent(mapSecond, 1.0, 600);
+        QVERIFY(reverse.has_value());
+        QVERIFY(std::abs(*reverse - (100.0 - *pct)) < 0.01);
+
+        auto constrained = mapFitSplitterPercent(found, 2.0, 600, 120, 180);
+        QVERIFY(constrained.has_value());
+        // The map cannot consume the space reserved for a usable chat pane.
+        QVERIFY(std::abs(*constrained - 100.0 * (996 - 180) / 996.0) < 0.01);
+        QVERIFY(mapFitSplitterPercent(found, 1.0, 300, 180, 180).has_value());
+        const auto resized = mapFitSplitterPercent(found, 1.0, 300);
+        QVERIFY(resized.has_value());
+        QVERIFY(std::abs(*resized - 100.0 * 300.0 / 996.0) < 0.01);
+        auto portrait = found;
+        portrait.box = Rect{0, 0, 600, 1000};
+        const auto rotated = mapFitSplitterPercent(portrait, 1.0, 1000);
+        QVERIFY(rotated.has_value());
+        // A portrait-sized window cannot provide the full 1000 px square-map width;
+        // keep both panes usable and let normal letterboxing handle the remainder.
+        QVERIFY(std::abs(*rotated - 100.0 * (596 - 120) / 596.0) < 0.01);
+        auto tooNarrow = found;
+        tooNarrow.box = Rect{0, 0, 240, 600};
+        QVERIFY(!mapFitSplitterPercent(tooNarrow, 1.0, 600).has_value());
+        QVERIFY(!mapFitSplitterPercent(found, 0.0, 600).has_value());
+        QVERIFY(!mapFitSplitterPercent(found, 1.0, 0).has_value());
+    }
+
+    void failedSkinLoadPreservesManualOverrideUntilSuccessfulLoad() {
+        fugue::skin::MapAutoFitState state;
+        QVERIFY(state.enabled(true));
+        QVERIFY(!state.enabled(false));
+        state.userDragged();
+        QVERIFY(!state.enabled(true));
+        QVERIFY(!state.enabled(false));
+        state.skinLoadResult(false);  // failed reload keeps the existing connection's override
+        QVERIFY(!state.enabled(true));
+        state.skinLoadResult(true);
+        QVERIFY(state.enabled(true));
+    }
+
     // ---- the native stat panel ----
     void nativeStatTabsBecomeADropdown() {
         StatPanelWidget panel;

@@ -38,6 +38,7 @@
 #include "shell/mapmailbox.h"
 #include "shell/statpanelwidget.h"
 #include "skin/layout.h"
+#include "skin/compactlayout.h"
 #include "skin/liveskin.h"
 #include "skin/macro.h"
 
@@ -212,6 +213,7 @@ private:
     void updateTitle();
     void clearWidgets();
     void publishMapSizes();
+    void scheduleMapAutoFit(bool force = false);
     void rebuild(const skin::SkinSnapshot& s);
     void apply(const skin::SkinSnapshot& s);
     QWidget* makeWidget(const skin::Control& c);
@@ -252,6 +254,14 @@ private:
     std::map<std::string, QWidget*> handles_;  // CHILD "window.elem" -> its SplitterHandle
     // Compact mobile skin.
     bool compact_ = false;
+    skin::MapAutoFitState mapAutoFit_;
+    bool mapAutoFitQueued_ = false;
+    std::string mapAutoFitPath_;
+    uint64_t mapAutoFitEpoch_ = 0;
+    uint64_t mapAutoFitRevision_ = 0;
+    uint64_t mapAutoFitToken_ = 0;
+    QSize mapAutoFitCachedMap_, mapAutoFitCachedScene_, mapAutoFitCachedClient_;
+    bool mapAutoFitCacheValid_ = false;
     struct FoldedRow {
         QWidget* button = nullptr;           // the menu button standing for the row
         std::vector<std::string> members;    // the folded buttons' "window.name" keys, left to right
