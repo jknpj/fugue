@@ -262,13 +262,19 @@ void StatPanelWidget::setCompact(bool on) {
     if (compact_ == on) return;
     compact_ = on;
     tabs_->setVisible(!on);
-    tabButton_->setVisible(on);
-    statusToggle_->setVisible(on && toggleOffered_);
+    tabButton_->setVisible(on && !toolbarHosted_);
+    statusToggle_->setVisible(on && toggleOffered_ && !toolbarHosted_);
     updateTabButton();
+}
+void StatPanelWidget::setToolbarHosted(bool on) {
+    if (toolbarHosted_ == on) return;
+    toolbarHosted_ = on;
+    tabButton_->setVisible(compact_ && !on);
+    statusToggle_->setVisible(compact_ && toggleOffered_ && !on);
 }
 void StatPanelWidget::setStatusToggleVisible(bool offered) {
     toggleOffered_ = offered;
-    statusToggle_->setVisible(compact_ && offered);
+    statusToggle_->setVisible(compact_ && offered && !toolbarHosted_);
 }
 void StatPanelWidget::updateTabButton() {
     const bool has = view_.selected >= 0 && view_.selected < view_.tabs.size();
@@ -278,9 +284,9 @@ void StatPanelWidget::updateTabButton() {
     tabButton_->setText(has ? view_.tabs[view_.selected] : QStringLiteral("Stats"));
     tabButton_->setEnabled(!view_.tabs.isEmpty());
 }
-void StatPanelWidget::openTabList() {
+void StatPanelWidget::openTabList(QWidget* anchor) {
     if (view_.tabs.isEmpty()) return;
-    CompactListPopup::open(tabButton_, view_.tabs, view_.selected, [this](int i) {
+    CompactListPopup::open(anchor ? anchor : tabButton_, view_.tabs, view_.selected, [this](int i) {
         if (i >= 0 && i < view_.tabs.size() && i != view_.selected) emit tabRequested(i);
     });
 }

@@ -62,7 +62,12 @@ public:
     // exactly as a click on the strip does.
     void setCompact(bool on);
     bool compact() const { return compact_; }
+    bool toolbarHosted() const { return toolbarHosted_; }
+    // A SkinWindow toolbar can host this pane's selector in the shared top
+    // row. Hide the embedded strip so it does not consume a second row.
+    void setToolbarHosted(bool on);
     QPushButton* tabButton() const { return tabButton_; }
+    void openTabList(QWidget* anchor = nullptr);
     // Compact mode: the small status-pane toggle beside the tab dropdown (hidden unless the window offers it).
     QPushButton* statusToggleButton() const { return statusToggle_; }
     void setStatusToggleVisible(bool on);
@@ -103,7 +108,6 @@ private:
     void pickHover(QPoint viewportPos, Qt::KeyboardModifiers mods);
     void rebuildRows();
     void updateTabButton();
-    void openTabList();
     bool hoverInside_ = false;
     bool repick_ = false;  // the tab changed: pick again once the new tab's rows are shown
     QString controlId_;
@@ -113,6 +117,7 @@ private:
     QPushButton* statusToggle_ = nullptr;
     bool toggleOffered_ = false;
     bool compact_ = false;
+    bool toolbarHosted_ = false;
     QTableWidget* table_ = nullptr;
     StatView view_;
     QColor prefix_, suffix_;

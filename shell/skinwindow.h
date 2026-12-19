@@ -275,6 +275,7 @@ private:
     skin::Splitter statusSplit_;
     std::string statusPath_;
     std::string statusBrowserKey_;
+    std::string statusInfoKey_;
     std::string nativeStatusOwnerKey_;
     bool nativeStatusToolbar_ = false;
     QString statusTabLabel_;

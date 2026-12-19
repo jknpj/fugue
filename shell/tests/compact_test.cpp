@@ -3,6 +3,8 @@
 // covered by the other suites; here FUGUE_COMPACT forces it on.
 #include <QApplication>
 #include <QFontDatabase>
+#include <QLabel>
+#include <QLayout>
 #include <cmath>
 #include <QListWidget>
 #include <QPushButton>
@@ -59,6 +61,130 @@ std::vector<ButtonInfo> nsvInfoRow() {
     std::vector<ButtonInfo> v;
     for (int i = 0; i < 6; ++i) v.push_back(button("infowindow", x[i], 5, x[i] + w[i], 25));
     return v;
+}
+// Compact-relevant hierarchy and control geometry transcribed from the local
+// /vg interface/skin.dmf: main.mainvsplit -> rpane.rpanewindow, with Text/Info
+// pushboxes beside the foldable link row, native INFO above BROWSER chat.
+// Only pane contents are synthetic; no live world or player data is used.
+std::string vgCompactSkinFixture() {
+    return R"DMF(window "main"
+    elem "main"
+        type = MAIN
+        size = 834x375
+        is-default = true
+        statusbar = false
+        menu = "menu"
+    elem "mainvsplit"
+        type = CHILD
+        pos = 0,0
+        size = 834x375
+        anchor1 = 0,0
+        anchor2 = 100,100
+        left = "mapwindow"
+        right = "rpane"
+        splitter = 50
+        is-vert = true
+window "mapwindow"
+    elem "mapwindow"
+        type = MAIN
+        size = 417x375
+        is-pane = true
+window "rpane"
+    elem "rpane"
+        type = MAIN
+        size = 417x375
+        is-pane = true
+    elem "rpanewindow"
+        type = CHILD
+        pos = 0,30
+        size = 417x345
+        anchor1 = 0,0
+        anchor2 = 100,100
+        left = "infowindow"
+        right = "outputwindow"
+        splitter = 58
+        is-vert = false
+    elem "textb"
+        type = BUTTON
+        pos = 0,0
+        size = 60x16
+        text = "Text"
+        command = "text"
+        button-type = pushbox
+    elem "infob"
+        type = BUTTON
+        pos = 64,0
+        size = 60x16
+        text = "Info"
+        command = "info"
+        button-type = pushbox
+    elem "wikib"
+        type = BUTTON
+        pos = 127,0
+        size = 60x16
+        text = "Wiki"
+        command = "wiki"
+    elem "forumb"
+        type = BUTTON
+        pos = 190,0
+        size = 60x16
+        text = "Forum"
+        command = "forum"
+    elem "rulesb"
+        type = BUTTON
+        pos = 253,0
+        size = 60x16
+        text = "Rules"
+        command = "rules"
+    elem "changelog"
+        type = BUTTON
+        pos = 316,0
+        size = 67x16
+        text = "Changelog"
+        command = "changelog"
+    elem "mapb"
+        type = BUTTON
+        pos = 386,0
+        size = 80x16
+        text = "MapName"
+        command = "map"
+    elem "github"
+        type = BUTTON
+        pos = 468,0
+        size = 60x16
+        text = "BugReport"
+        command = "report"
+window "infowindow"
+    elem "infowindow"
+        type = MAIN
+        size = 417x345
+        is-pane = true
+    elem "info"
+        type = INFO
+        pos = 0,0
+        size = 417x345
+        anchor1 = 0,0
+        anchor2 = 100,100
+window "outputwindow"
+    elem "outputwindow"
+        type = MAIN
+        size = 417x345
+        is-pane = true
+    elem "browseroutput"
+        type = BROWSER
+        pos = 0,0
+        size = 417x345
+        anchor1 = 0,0
+        anchor2 = 100,100
+menu "menu"
+    elem "client_menu"
+        name = "&Client"
+        command = ""
+    elem
+        name = "&Reconnect"
+        command = ".reconnect"
+        category = "&Client"
+)DMF";
 }
 }  // namespace
 
@@ -1111,6 +1237,137 @@ window "chatpane"
         w.resize(520, 260);
         w.syncFromLive();
         QCOMPARE(w.statusShowButton()->geometry().right(), 519);
+        compact::init(QString());
+        compact::setServer(QString());
+    }
+    void vgDmfNativeInfoSelectorSharesTheActualRpaneMenuRow() {
+        QTemporaryDir dir;
+        compact::init(dir.filePath("settings.ini"));
+        compact::setServer("dmf_fixture_6000");
+        {
+        SkinWindow w;
+        w.resize(834, 375);  // phone-landscape logical size; compact is forced by initTestCase()
+        w.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&w));
+        QVERIFY(w.loadSkin(vgCompactSkinFixture()).isEmpty());
+        w.syncFromLive();
+
+        auto* info = qobject_cast<StatPanelWidget*>(w.controlWidget("infowindow.info"));
+        auto* chat = qobject_cast<BrowserPane*>(w.controlWidget("outputwindow.browseroutput"));
+        auto* text = qobject_cast<QPushButton*>(w.controlWidget("rpane.textb"));
+        auto* infoMode = qobject_cast<QPushButton*>(w.controlWidget("rpane.infob"));
+        auto* menu = qobject_cast<QPushButton*>(w.compactMenuButton("rpane.wikib"));
+        QVERIFY(info);
+        QVERIFY(chat);
+        QVERIFY(text);
+        QVERIFY(infoMode);
+        QVERIFY(menu);
+        auto* scene = new QLabel(&w);
+        scene->setGeometry(0, 0, w.width() / 2, w.height());
+        scene->setAlignment(Qt::AlignCenter);
+        scene->setStyleSheet("background:#343c48;color:#f5f7fa;font:16px Arial");
+        scene->setText(QStringLiteral("Synthetic map scene"));
+        scene->show();
+        scene->lower();
+
+        StatView view;
+        view.tabs = {"Status", "Faction", "Admin"};
+        view.selected = 0;
+        view.rows = {{QStringLiteral("Synthetic"), QStringLiteral("status fixture")}};
+        w.setStatView(view);
+        const int latinFont = QFontDatabase::addApplicationFont(QStringLiteral("C:/Windows/Fonts/arial.ttf"));
+        if (latinFont >= 0) {
+            const QFont readable(QFontDatabase::applicationFontFamilies(latinFont).first(), 10);
+            text->setFont(readable);
+            infoMode->setFont(readable);
+            menu->setFont(readable);
+            info->tabButton()->setFont(readable);
+            if (w.statusShowButton()) w.statusShowButton()->setFont(readable);
+        }
+        QSignalSpy chatLoaded(chat, &QWebEngineView::loadFinished);
+        w.showBrowse("outputwindow.browseroutput", "window=outputwindow.browseroutput",
+                     "<!doctype html><html><body style='margin:0;padding:10px;background:#e6edf4;color:#20252a;font-family:Arial'>"
+                     "<b>Synthetic chat</b><div>Fixture message, no player data</div></body></html>");
+        QTRY_VERIFY_WITH_TIMEOUT(!chatLoaded.isEmpty(), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(eval(chat, "document.body.innerText.indexOf('Synthetic chat')>=0").toBool(), 3000);
+        QTest::qWait(150);
+
+        const QString shots = qEnvironmentVariable("FUGUE_SHOT_DIR");
+        auto* status = w.statusShowButton();
+        auto* collapse = w.findChild<QPushButton*>("statusHideButton");
+        QVERIFY(status);
+        QVERIFY(collapse);
+        if (!shots.isEmpty()) QVERIFY(w.grab().save(QDir(shots).filePath("vg-dmf-row-expanded-current.png")));
+        const QPoint menuTop = menu->mapTo(&w, QPoint(0, 0));
+        const QPoint statusTop = status->mapTo(&w, QPoint(0, 0));
+        QVERIFY2(menu->isVisible(), "the real-DMF foldable right-pane link row must produce Menu");
+        QVERIFY2(text->isVisible() && infoMode->isVisible(), "Text and Info pushboxes must remain on the same pane row");
+        QVERIFY(status->isVisible());
+        QVERIFY(info->toolbarHosted());
+        QVERIFY(info->tabButton()->isHidden());
+        info->layout()->activate();
+        QVERIFY(info->layout()->itemAt(1));
+        QCOMPARE(info->layout()->itemAt(1)->geometry().height(), 0);
+        QCOMPARE(statusTop.y(), menuTop.y());
+        QCOMPARE(collapse->mapTo(&w, QPoint(0, 0)).y(), menuTop.y());
+        QCOMPARE(text->height(), fugue::skin::kStatusRestoreRow);
+        QCOMPARE(infoMode->height(), fugue::skin::kStatusRestoreRow);
+        QCOMPARE(menu->height(), fugue::skin::kStatusRestoreRow);
+        QCOMPARE(status->height(), fugue::skin::kStatusRestoreRow);
+        QCOMPARE(collapse->height(), fugue::skin::kStatusRestoreRow);
+        QVERIFY(w.statusBarHeight() == 0);
+        const QRect row = menu->geometry().united(status->geometry()).united(collapse->geometry())
+                              .united(text->geometry()).united(infoMode->geometry());
+        QVERIFY2(!chat->geometry().intersects(row), "native WebView/chat bounds must not cover the toolbar buttons");
+        const int rowBottom = std::max({menu->geometry().bottom(), status->geometry().bottom(),
+                                        collapse->geometry().bottom(), text->geometry().bottom(),
+                                        infoMode->geometry().bottom()}) + 1;
+        QVERIFY(chat->geometry().top() >= rowBottom);
+        QSignalSpy tabRequested(&w, &SkinWindow::statTabRequested);
+        status->click();
+        auto* popup = w.findChild<QWidget*>("compactPopup");
+        QVERIFY(popup);
+        auto* list = popup->findChild<QListWidget*>();
+        QVERIFY(list);
+        QCOMPARE(list->count(), 3);
+        QTest::mouseClick(list->viewport(), Qt::LeftButton, {}, list->visualItemRect(list->item(1)).center());
+        QCOMPARE(tabRequested.count(), 1);
+        QCOMPARE(tabRequested.takeFirst().first().toInt(), 1);
+        view.selected = 1;
+        w.setStatView(view);
+        QCOMPARE(status->text(), QStringLiteral("Faction"));
+        if (!shots.isEmpty()) QVERIFY(w.grab().save(QDir(shots).filePath("vg-dmf-row-expanded.png")));
+        collapse->click();
+        QTRY_VERIFY_WITH_TIMEOUT(w.statusCollapsedNow(), 3000);
+        QVERIFY(status->isVisible());
+        QVERIFY(!collapse->isVisible());
+        QVERIFY(!info->isVisible());
+        QVERIFY(info->tabButton()->isHidden());
+        QVERIFY(info->toolbarHosted());
+        info->layout()->activate();
+        QCOMPARE(info->layout()->itemAt(1)->geometry().height(), 0);
+        const int collapsedRowBottom = status->geometry().bottom() + 1;
+        QVERIFY(chat->geometry().top() >= collapsedRowBottom);
+        QVERIFY(!chat->geometry().intersects(QRect(status->geometry().topLeft(), status->geometry().size())));
+        if (!shots.isEmpty()) QVERIFY(w.grab().save(QDir(shots).filePath("vg-dmf-row-collapsed.png")));
+        status->click();
+        QTRY_VERIFY_WITH_TIMEOUT(!w.statusCollapsedNow(), 3000);
+        QVERIFY(info->isVisible());
+        QVERIFY(info->tabButton()->isHidden());
+        QCOMPARE(status->text(), QStringLiteral("Faction"));
+        QVERIFY(chat->geometry().top() >= rowBottom);
+        const QByteArray compactOverride = qgetenv("FUGUE_COMPACT");
+        qputenv("FUGUE_COMPACT", "0");
+        compact::setSetting(compact::Setting::Off);
+        w.refreshCompact();
+        w.syncFromLive();
+        QVERIFY(info->tabBar()->isVisible());
+        QVERIFY(!info->toolbarHosted());
+        QVERIFY(!status->isVisible());
+        QVERIFY(info->tabButton()->isHidden());
+        if (compactOverride.isNull()) qunsetenv("FUGUE_COMPACT");
+        else qputenv("FUGUE_COMPACT", compactOverride);
+        }
         compact::init(QString());
         compact::setServer(QString());
     }

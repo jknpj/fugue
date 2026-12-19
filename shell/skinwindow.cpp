@@ -42,7 +42,6 @@
 #include <QTextBrowser>
 #include <QTextDocument>
 #include <QWindow>
-#include <cstdio>
 #include "model/browsing.h"
 #include "shell/browserpane.h"
 #include "shell/fugueicon.h"
@@ -395,6 +394,16 @@ bool wantsStatusBar(const skin::SkinSnapshot& s) {
         if (const skin::Block* mw = skin::findMainWindow(*s.file))
             if (const skin::Elem* m = mw->main()) return m->boolv("statusbar", true);
     return true;
+}
+
+bool controlOnSplitSide(const skin::Splitter& split, bool first, const skin::Rect& rect) {
+    if (rect.empty()) return false;
+    const int cx = (rect.x0 + rect.x1) / 2, cy = (rect.y0 + rect.y1) / 2;
+    if (split.vert)
+        return (first ? cx >= split.box.x0 && cx < split.rect.x0 : cx >= split.rect.x1 && cx < split.box.x1) &&
+               cy >= split.box.y0 && cy < split.box.y1;
+    return (first ? cy >= split.box.y0 && cy < split.rect.y0 : cy >= split.rect.y1 && cy < split.box.y1) &&
+           cx >= split.box.x0 && cx < split.box.x1;
 }
 }  // namespace
 
@@ -1007,11 +1016,16 @@ void SkinWindow::apply(const skin::SkinSnapshot& s) {
             statusPath_ = found.path;
             statusFirst_ = found.firstIsStatus;
             statusBrowserKey_.clear();
-            for (const skin::Control& c : s.tree.controls)
-                if (c.type == "BROWSER" && !c.rect.empty() && skin::nameHas(c.name, {"stat", "info"}))
-                    statusBrowserKey_ = c.window + "." + c.name;
+            statusInfoKey_.clear();
             for (const skin::Splitter& sp : s.tree.splitters)
                 if (sp.path == found.path) statusSplit_ = sp;
+            for (const skin::Control& c : s.tree.controls)
+                if (c.top.empty() && controlOnSplitSide(statusSplit_, statusFirst_, c.rect)) {
+                    if (c.type == "INFO")
+                        statusInfoKey_ = c.window + "." + c.name;
+                    else if (c.type == "BROWSER" && skin::nameHas(c.name, {"stat", "info"}))
+                        statusBrowserKey_ = c.window + "." + c.name;
+                }
         } else if (statusKnown_ && !statusPath_.empty()) {
             // The pane is collapsed, so the control search finds nothing; the divider itself still has a box in the CURRENT
             // layout (rotation, resize), and the restore button is placed from that, never from the box last seen.
@@ -1021,6 +1035,7 @@ void SkinWindow::apply(const skin::SkinSnapshot& s) {
     } else {
         statusKnown_ = false;
         statusBrowserKey_.clear();
+        statusInfoKey_.clear();
     }
     // Remembered across sessions: a status pane left collapsed comes back collapsed; leaving compact mode restores it.
     // The pane showing again while the split is collapsed means the player dragged the divider out: that is a restore.
@@ -1055,17 +1070,44 @@ void SkinWindow::apply(const skin::SkinSnapshot& s) {
     placeStatusShowButton();
     if (nativeStatusToolbar_ && !statusApplied_ && statusShow_) {
         const int rowBottom = statusShow_->geometry().bottom() + 1;
+        // Align the actual native top-row buttons (such as Text and Info in the
+        // vg skin) with the compact Menu and Status controls.
+        const size_t splitDot = statusPath_.rfind('.');
+        const std::string toolbarWindow =
+            splitDot == std::string::npos ? std::string() : statusPath_.substr(0, splitDot);
+        int toolbarY = menuBarHeight();
+        for (const auto& [key, row] : folds_) {
+            Q_UNUSED(key);
+            if (row.button && row.button->y() <= menuBarHeight() + 4) {
+                toolbarY = row.button->y();
+                break;
+            }
+        }
+        for (const skin::Control& c : s.tree.controls) {
+            if (c.type != "BUTTON" || c.window != toolbarWindow || c.top.size() || !c.visible || c.offPane ||
+                c.rect.empty() || c.rect.y0 > 4 || folded_.count(c.window + "." + c.name))
+                continue;
+            const auto it = widgets_.find(c.window + "." + c.name);
+            if (it == widgets_.end()) continue;
+            QRect button = it->second->geometry();
+            button.setY(toolbarY);
+            button.setHeight(skin::kStatusRestoreRow);
+            it->second->setGeometry(button);
+            it->second->clearMask();
+        }
         for (const skin::Control& c : s.tree.controls) {
             const std::string controlKey = c.window + "." + c.name;
-            if (controlKey != statusBrowserKey_ || c.type != "BROWSER" || c.rect.empty()) continue;
+            if ((controlKey != statusBrowserKey_ && controlKey != statusInfoKey_) ||
+                (c.type != "BROWSER" && c.type != "INFO") || c.rect.empty())
+                continue;
             const auto it = widgets_.find(controlKey);
             if (it == widgets_.end()) continue;
-            QRect browser(c.rect.x0, c.rect.y0 + menuBarHeight(), c.rect.dx(), c.rect.dy());
-            if (browser.y() < rowBottom) {
-                const int shift = rowBottom - browser.y();
-                browser.setY(rowBottom);
-                browser.setHeight(std::max(0, browser.height() - shift));
-                it->second->setGeometry(browser);
+            QRect panel = it->second->geometry();
+            if (panel.y() < rowBottom) {
+                const int shift = rowBottom - panel.y();
+                panel.setY(rowBottom);
+                panel.setHeight(std::max(0, panel.height() - shift));
+                it->second->setGeometry(panel);
             }
             break;
         }
@@ -1678,12 +1720,13 @@ void SkinWindow::placeStatusShowButton() {
             break;
         }
     }
-    const bool sharedTopRow = !vert && topMenu && !statusBrowserKey_.empty() &&
+    const bool hasNativeStatusSelector = !statusInfoKey_.empty() || !statusBrowserKey_.empty();
+    const bool sharedTopRow = !vert && topMenu && hasNativeStatusSelector &&
         box.x1 >= topMenu->geometry().right() + 1 + 173;
     nativeStatusToolbar_ = sharedTopRow;
-    // The page owns the native selector only for the detected statbrowser in the status pane.
-    // Tgui chat panels (NSV/Bee) have their own combined selector row and remain untouched.
-    const std::string owner = sharedTopRow ? statusBrowserKey_ : std::string();
+    // A native INFO control owns the selector without a page bridge. Browser stat panes
+    // keep their document-scoped owner; tgui chat panels remain untouched.
+    const std::string owner = sharedTopRow && statusInfoKey_.empty() ? statusBrowserKey_ : std::string();
     if (nativeStatusOwnerKey_ != owner) {
         const auto old = widgets_.find(nativeStatusOwnerKey_);
         auto* browser = old == widgets_.end() ? nullptr : qobject_cast<BrowserPane*>(old->second);
@@ -1697,6 +1740,9 @@ void SkinWindow::placeStatusShowButton() {
         if (browser && browser->page())
             browser->page()->runJavaScript(QStringLiteral("window.__fugueCompactNativeStatus&&window.__fugueCompactNativeStatus(true)"));
     }
+    for (const auto& [key, widget] : widgets_)
+        if (auto* panel = qobject_cast<StatPanelWidget*>(widget))
+            panel->setToolbarHosted(sharedTopRow && key == statusInfoKey_);
 
     const bool show = compact_ && statusKnown_ && (statusApplied_ || sharedTopRow);
     if (!show) {
@@ -1712,6 +1758,12 @@ void SkinWindow::placeStatusShowButton() {
         connect(statusShow_, &QPushButton::clicked, this, [this] {
             if (statusApplied_) {
                 toggleStatusPane();
+                return;
+            }
+            const auto info = widgets_.find(statusInfoKey_);
+            auto* panel = info == widgets_.end() ? nullptr : qobject_cast<StatPanelWidget*>(info->second);
+            if (panel) {
+                panel->openTabList(statusShow_);
                 return;
             }
             const auto it = widgets_.find(statusBrowserKey_);
@@ -1741,6 +1793,11 @@ void SkinWindow::placeStatusShowButton() {
     } else {
         statusShow_->setIcon(QIcon());
         statusShow_->setText(statusShow_->fontMetrics().elidedText(statusTabLabel_, Qt::ElideRight, std::max(0, w - 24)));
+    }
+    if (!statusApplied_ && !statusInfoKey_.empty()) {
+        const auto it = widgets_.find(statusInfoKey_);
+        auto* panel = it == widgets_.end() ? nullptr : qobject_cast<StatPanelWidget*>(it->second);
+        if (panel) statusShow_->setText(panel->tabButton()->text());
     }
     statusShow_->setGeometry(x, y, w, skin::kStatusRestoreRow);
     statusShow_->show();
@@ -1959,6 +2016,16 @@ void SkinWindow::setStatView(const StatView& v) {
     statView_ = v;
     markInfoShown();
     for (auto* i : infos_) i->setView(v);
+    if (statusShow_ && nativeStatusToolbar_ && !statusApplied_ && !statusInfoKey_.empty()) {
+        const auto it = widgets_.find(statusInfoKey_);
+        auto* panel = it == widgets_.end() ? nullptr : qobject_cast<StatPanelWidget*>(it->second);
+        if (panel) {
+            statusShow_->setIcon(panel->tabButton()->icon());
+            statusShow_->setIconSize(panel->tabButton()->iconSize());
+            statusShow_->setText(statusShow_->fontMetrics().elidedText(
+                panel->tabButton()->text(), Qt::ElideRight, std::max(0, statusShow_->width() - 28)));
+        }
+    }
 }
 
 void SkinWindow::showBrowse(const QString& name, const QString& params, const QString& html, quint64 skinRevision) {
