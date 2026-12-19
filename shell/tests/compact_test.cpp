@@ -1196,6 +1196,15 @@ window "chatpane"
         QVERIFY(eval(stats, "window.__fugueCompactTabsState().nativeOwner").toBool());
         QTRY_VERIFY_WITH_TIMEOUT(eval(stats, "window.__fugueBridgeBodies.some(function(u){return u.indexOf('status-label:Faction')>=0})").toBool(), 3000);
         QTRY_COMPARE_WITH_TIMEOUT(status->text(), QString("Faction"), 3000);
+        const int latinFont = QFontDatabase::addApplicationFont(QStringLiteral("C:/Windows/Fonts/arial.ttf"));
+        if (latinFont >= 0) {
+            const QFont readable(QFontDatabase::applicationFontFamilies(latinFont).first(), 10);
+            menu->setFont(readable);
+            status->setFont(readable);
+            collapse->setFont(readable);
+        }
+        const QString shots = qEnvironmentVariable("FUGUE_SHOT_DIR");
+        if (!shots.isEmpty()) QVERIFY(w.grab().save(QDir(shots).filePath("status-browser-expanded.png")));
         eval(chat, "location.href='byond://__fugue_compact?op=status-label%3AIntruder'");
         QTRY_COMPARE_WITH_TIMEOUT(chatByond.count(), 1, 3000);
         QCOMPARE(status->text(), QString("Faction"));
@@ -1221,15 +1230,6 @@ window "chatpane"
         QTRY_VERIFY_WITH_TIMEOUT(eval(stats, QString("window.__fugueBridgeResponses>%1").arg(bridgeResponsesBeforeStale)).toBool(), 3000);
         QCOMPARE(status->text(), QString("Status"));
         QVERIFY(eval(stats, "getComputedStyle(document.getElementById('fugue-compact-tabs')).display==='none'").toBool());
-        const int latinFont = QFontDatabase::addApplicationFont(QStringLiteral("C:/Windows/Fonts/arial.ttf"));
-        if (latinFont >= 0) {
-            const QFont readable(QFontDatabase::applicationFontFamilies(latinFont).first(), 10);
-            menu->setFont(readable);
-            status->setFont(readable);
-            collapse->setFont(readable);
-        }
-        const QString shots = qEnvironmentVariable("FUGUE_SHOT_DIR");
-        if (!shots.isEmpty()) QVERIFY(w.grab().save(QDir(shots).filePath("status-browser-expanded.png")));
         QVERIFY(menu->height() >= 44);
         collapse->click();
         QVERIFY(w.statusCollapsedNow());
@@ -1244,7 +1244,6 @@ window "chatpane"
         QVERIFY(!w.statusCollapsedNow());
         QVERIFY(collapse->isVisible());
         QCOMPARE(chat->geometry().top(), expandedTop);
-        if (!shots.isEmpty()) QVERIFY(w.grab().save(QDir(shots).filePath("status-browser-expanded.png")));
 
         collapse->click();
         QVERIFY(w.statusCollapsedNow());
