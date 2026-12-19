@@ -99,6 +99,9 @@ private slots:
         w.resOldestUnansweredAgeMs = 12345;
         w.resOutstandingBatchSize = 8;
         w.resOutstandingUrgent = true;
+        w.resXfersOpen = 2;
+        w.resHasLastData = true;
+        w.resLastDataAgeMs = 2345;
         w.resBytes = 302729;
         w.resWaiting = 20646;
         mapdiag::worker(w);
@@ -120,7 +123,8 @@ private slots:
                                  "masters: -1=ok", "incomplete=icons", "Missing=2", "MalformedSource=1", "UNFINISHED",
                                   "stored=90 pending=10 missing-now=2",
                                   "resource wire: declared=124 expired=8 expired-total=16", "data-frames=4 offers=7",
-                                  "oldest-unanswered-age=12.3s outstanding-batch=8/urgent", "stored-bytes=302729 waiting-reads=20646",
+                                  "oldest-unanswered-age=12.3s outstanding-batch=8/urgent xfers-open=2 last-data-age=2.3s",
+                                  "stored-bytes=302729 waiting-reads=20646",
                                   "backend=OpenGL ES 2.0", "submitted=50 paints=52",
                                  "skipped-sprites=3 texture=3", "float-surfaces=NO refused-planes=-1,13", "max-texture=2048", "largest-failed=4096x64",
                                  "limit 2048"})
@@ -132,7 +136,30 @@ private slots:
         begin();
         mapdiag::worker(scene(1));
         const QString text = mapdiag::segments().join('\n');
-        QVERIFY(text.contains("oldest-unanswered-age=- outstanding-batch=-"));
+        QVERIFY(text.contains("oldest-unanswered-age=- outstanding-batch=- xfers-open=0 last-data-age=-"));
+    }
+
+    void resourceCountersAloneDoNotTriggerAChangedSnapshot() {
+        begin();
+        auto w = scene(1);
+        w.resDataFrames = 2;
+        w.resOffers = 1;
+        w.resHasUnanswered = true;
+        w.resOldestUnansweredAgeMs = 500;
+        w.resHasLastData = true;
+        w.resLastDataAgeMs = 500;
+        mapdiag::worker(w);
+        QCOMPARE(lines_.size(), 1);
+        w = scene(1);
+        w.resDataFrames = 3;
+        w.resOffers = 2;
+        w.resHasUnanswered = true;
+        w.resOldestUnansweredAgeMs = 1000;
+        w.resHasLastData = true;
+        w.resLastDataAgeMs = 1000;
+        now_ += mapdiag::kChangeGapNs;
+        mapdiag::worker(w);
+        QCOMPARE(lines_.size(), 1);
     }
 
     void logsOnChangeButNotFasterThanTheGap() {

@@ -59,6 +59,9 @@ struct ResourceWireState {
     uint64_t oldestUnansweredAgeMs = 0;
     size_t outstandingBatchSize = 0;  // unanswered and not expired; holds the declaration slot
     bool outstandingBatchUrgent = false;
+    size_t xfersOpen = 0;
+    bool hasLastData = false;
+    uint64_t lastDataAgeMs = 0;
 };
 
 class ResourcePump {
@@ -197,6 +200,8 @@ private:
     double bytesPerOrd_ = 0;  // EWMA of bundle bytes per declared ordinal (0 = nothing measured yet)
     std::function<uint64_t()> clock_;
     std::map<uint32_t, Xfer> xfers_;
+    uint64_t lastDataMs_ = 0;
+    bool hasLastData_ = false;
     std::map<uint32_t, std::string> stored_;
     std::map<uint32_t, std::string> params_;  // verified id -> the whole-file offer's params
     std::vector<uint32_t> repushed_;

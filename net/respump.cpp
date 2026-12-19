@@ -107,6 +107,9 @@ size_t ResourcePump::inFlight() const {
 ResourceWireState ResourcePump::wireState() const {
     const uint64_t now = nowMs();
     ResourceWireState state;
+    state.xfersOpen = xfers_.size();
+    state.hasLastData = hasLastData_;
+    if (hasLastData_) state.lastDataAgeMs = now >= lastDataMs_ ? now - lastDataMs_ : 0;
     for (const Batch& b : out_) {
         if (!b.answered) {
             if (!state.hasUnanswered) {
@@ -349,6 +352,9 @@ void ResourcePump::onFrame(ByteSpan p) {
         return;
     }
     st_.dataFrames++;
+    const uint64_t dataMs = nowMs();
+    lastDataMs_ = dataMs;
+    hasLastData_ = true;
     uint32_t offset = le32(&p[16]);
     auto it = xfers_.find(rid);
     if (it == xfers_.end()) {  // data with no offer on this end (raced): make a shell, total from the header
@@ -356,7 +362,7 @@ void ResourcePump::onFrame(ByteSpan p) {
         it->second.total = total;
     }
     Xfer& x = it->second;
-    x.lastMs = nowMs();
+    x.lastMs = dataMs;
     bool bad = false;
     if (total > 0 && pkt >= total)
         bad = true;

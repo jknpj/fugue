@@ -1529,6 +1529,9 @@ net::SessionEnding SessionWorker::runSession(net::Session& s, bool first, bool a
                         d.resOldestUnansweredAgeMs = wire.oldestUnansweredAgeMs;
                         d.resOutstandingBatchSize = uint32_t(wire.outstandingBatchSize);
                         d.resOutstandingUrgent = wire.outstandingBatchUrgent;
+                        d.resXfersOpen = uint32_t(wire.xfersOpen);
+                        d.resHasLastData = wire.hasLastData;
+                        d.resLastDataAgeMs = wire.lastDataAgeMs;
                         d.resRetried = rs.declRetried;
                         d.resGaveUp = rs.declGaveUp;
                         d.resXferTimeouts = rs.xferTimeouts;
