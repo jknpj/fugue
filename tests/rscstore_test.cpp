@@ -69,11 +69,13 @@ Bytes dataFrame(uint32_t rid, uint32_t pkt, uint32_t total, uint32_t offset, Byt
 struct Rig {
     std::vector<std::pair<uint16_t, Bytes>> sent;
     std::unique_ptr<ResourcePump> p;
+    std::function<void(uint16_t, ByteSpan)> onSend;
     explicit Rig(const std::string& dir) {
         p = std::make_unique<ResourcePump>(
             dir,
             [this](uint16_t t, ByteSpan b) {
                 sent.push_back({t, Bytes(b.begin(), b.end())});
+                if (onSend) onSend(t, b);
                 return true;
             },
             [](const std::string&) {});
@@ -431,9 +433,9 @@ private slots:
         QCOMPARE(r.p->inFlight(), size_t(7));                   // still exactly one background batch at DD
     }
 
-    // DD has one declaration slot. A demand must not overlap an unanswered preload request;
-    // once the server offers the preload response, the urgent ids are next on the wire.
-    void urgent_declaration_waits_for_single_server_slot_then_drains() {
+    // Demands jump the queued preload, but share DD's one unanswered declaration slot. They remain in
+    // 32-ordinal frames; failed answers requeue those ids rather than losing them.
+    void demanded_id_jumps_ahead_of_9000_queued() {
         QTemporaryDir td;
         Rig r(td.path().toStdString() + "/rsc");
         std::vector<uint32_t> ids;
@@ -445,19 +447,192 @@ private slots:
         }
         r.p->onResList(list);
         QCOMPARE(r.p->queued(), size_t(9000 - 8));
-        const int before = r.count(C2S::ResourceDeclare);
         r.p->prioritize({ids[8999], ids[5000], 0x99999999u});  // two queued entries, plus an id the list never offered
-        QCOMPARE(r.count(C2S::ResourceDeclare), before);
+        QCOMPARE(r.count(C2S::ResourceDeclare), 1);  // never overlap the unanswered preload
         QCOMPARE(r.p->stateOf(ids[5000]), "queued-urgent");
-        r.p->onFrame(offerFrame(0x61, 2, 1000, "resources", "##action=load_rsc"));
-        QCOMPARE(r.count(C2S::ResourceDeclare), before + 1);
+        r.p->onFrame(offerFrame(0x61, 2, 1000, "resources", "##action=load_rsc"));  // first answer releases the slot
+        QCOMPARE(r.count(C2S::ResourceDeclare), 2);
         Bytes want;
         putLe32(want, 5000);
         putLe32(want, 8999);  // list order among the demanded
         QCOMPARE(r.sent.back().second, want);
-        QCOMPARE(r.p->stateOf(ids[5000]), "in-flight");
+        const int afterDemand = r.count(C2S::ResourceDeclare);
+        r.p->prioritize({ids[8999]});  // already declared: ignored, never duplicated
+        QCOMPARE(r.count(C2S::ResourceDeclare), afterDemand);
+        std::vector<uint32_t> burst(ids.begin() + 1000, ids.begin() + 1300);
+        r.p->prioritize(burst);
+        QCOMPARE(r.count(C2S::ResourceDeclare), afterDemand);  // queued demands wait for this answer
+        QCOMPARE(r.p->stateOf(ids[1000]), "queued-urgent");
+
+        // Each offer answers exactly one declaration and opens the slot for the next urgent frame.
+        for (uint32_t i = 0; i < 4; ++i) {
+            const int beforeAnswer = r.count(C2S::ResourceDeclare);
+            r.p->onFrame(offerFrame(0x90 + i, 2, 1000, "resources", "##action=load_rsc"));
+            QCOMPARE(r.count(C2S::ResourceDeclare), beforeAnswer + 1);
+            const Bytes& declared = r.sent.back().second;
+            QCOMPARE(declared.size(), size_t(32 * 4));
+            QCOMPARE(le32(&declared[0]), 1000u + i * 32);
+        }
+        // The 4th 32-id burst frame is still unanswered; background fill must wait behind urgent work.
         r.p->tick();
-        QCOMPARE(r.count(C2S::ResourceDeclare), before + 1);
+        QCOMPARE(r.count(C2S::ResourceDeclare), afterDemand + 4);
+        QCOMPARE(r.p->stateOf(ids[8]), "queued");
+
+        // The first preload and the initial demand return unverified whole-file answers. Their ids
+        // are requeued (background behind demand; urgent at its head), while 128 burst ordinals stay declared.
+        for (const auto& [rid, seed] : {std::pair<uint32_t, int>{0x61, 81}, {0x90, 82}}) {
+            const Bytes unlisted = bigFile(seed);
+            const uint32_t unknownRid = 0xf0000000u + uint32_t(seed);
+            r.p->onFrame(dataFrame(rid, 1, 2, 0, encodeResource(unlisted, unknownRid)));
+        }
+        QCOMPARE(r.p->stateOf(ids[5000]), "queued-urgent");
+        QCOMPARE(r.p->stateOf(ids[0]), "queued");
+        QCOMPARE(r.p->queued(), size_t(9000 - 128));
+    }
+
+    void serial_server_answers_successive_urgent_batches_without_overlap() {
+        QTemporaryDir td;
+        Rig r(td.path().toStdString() + "/rsc");
+        std::vector<uint32_t> ids;
+        std::vector<Bytes> files;
+        Bytes list;
+        for (int i = 0; i < 200; ++i) {
+            files.push_back(bigFile(100 + i, 256 + size_t(i)));
+            ids.push_back(resId(files.back()));
+            putLe32(list, ids.back());
+            list.push_back(3);
+        }
+        bool serverOpen = false;
+        int ignored = 0;
+        Bytes serverRequest;
+        std::vector<Bytes> accepted;
+        r.onSend = [&](uint16_t type, ByteSpan body) {
+            if (type != C2S::ResourceDeclare) return;
+            if (serverOpen) {
+                ++ignored;  // fake DD ignores overlapping ResourceDeclare frames
+                return;
+            }
+            serverOpen = true;
+            serverRequest.assign(body.begin(), body.end());
+            accepted.push_back(serverRequest);
+        };
+        r.p->onResList(list);
+        std::vector<uint32_t> urgent(ids.begin() + 100, ids.begin() + 196);  // three 32-ordinal batches
+        r.p->prioritize(urgent);
+        QCOMPARE(accepted.size(), size_t(1));
+        QCOMPARE(ignored, 0);
+        QCOMPARE(le32(&accepted[0][0]), 0u);  // preload was the sole outstanding request
+
+        uint32_t rid = 0xa000;
+        auto answerSerially = [&] {
+            QVERIFY(serverOpen);
+            const Bytes request = serverRequest;
+            serverOpen = false;  // the offer is the answer; it may now accept the next declaration
+            std::vector<std::pair<const Bytes*, uint32_t>> records;
+            for (size_t p = 0; p + 4 <= request.size(); p += 4) {
+                const uint32_t ordinal = le32(&request[p]);
+                QVERIFY(ordinal < ids.size());
+                records.push_back({&files[ordinal], ids[ordinal]});
+            }
+            r.serveBundle(rid++, records);
+        };
+        for (int i = 0; i < 4; ++i) answerSerially();  // preload answer, then the 3 urgent answers
+        QCOMPARE(ignored, 0);
+        QCOMPARE(accepted.size(), size_t(5));  // the next background fill starts only after urgent work drains
+        for (size_t batch = 0; batch < 3; ++batch) {
+            const Bytes& body = accepted[batch + 1];
+            QCOMPARE(body.size(), size_t(32 * 4));
+            QCOMPARE(le32(&body[0]), 100u + uint32_t(batch) * 32);
+        }
+        QCOMPARE(le32(&accepted.back()[0]), 8u);  // background remained queued behind urgent demand
+        QCOMPARE(r.p->stats().verified, uint64_t(8 + 96));
+    }
+
+    void unanswered_declaration_expires_and_urgent_ids_take_the_slot() {
+        QTemporaryDir td;
+        Rig r(td.path().toStdString() + "/rsc");
+        uint64_t now = 1000;
+        r.p->setClockForTest([&now] { return now; });
+        bool serverOpen = false;
+        uint64_t serverSentAt = 0;
+        int ignored = 0;
+        Bytes accepted;
+        r.onSend = [&](uint16_t type, ByteSpan body) {
+            if (type != C2S::ResourceDeclare) return;
+            if (serverOpen && now - serverSentAt < 30000) {
+                ++ignored;
+                return;  // fake server ignores overlapping requests
+            }
+            serverOpen = true;
+            serverSentAt = now;  // a silent server drops the stale request at its 30 s deadline
+            accepted.assign(body.begin(), body.end());
+        };
+        std::vector<uint32_t> ids;
+        Bytes list;
+        for (uint32_t i = 0; i < 40; ++i) {
+            ids.push_back(0x51000000u + i * 7919u);
+            putLe32(list, ids.back());
+            list.push_back(3);
+        }
+        r.p->onResList(list);
+        QCOMPARE(r.count(C2S::ResourceDeclare), 1);
+        r.p->prioritize(std::vector<uint32_t>(ids.begin() + 16, ids.begin() + 40));
+        QCOMPARE(r.count(C2S::ResourceDeclare), 1);
+        now += 30001;
+        r.p->tick();
+        QCOMPARE(r.count(C2S::ResourceDeclare), 2);
+        QCOMPARE(ignored, 0);
+        QCOMPARE(r.p->stats().offers, uint64_t(0));  // neither request received an answer
+        QCOMPARE(r.p->stats().declExpired, uint64_t(8));
+        QCOMPARE(r.p->stats().declExpiredTotal, uint64_t(8));
+        QCOMPARE(accepted.size(), size_t(24 * 4));
+        QCOMPARE(le32(&accepted[0]), 16u);
+        QCOMPARE(r.p->stateOf(ids[16]), "in-flight");
+    }
+
+    void phone_sized_24_urgent_ids_drain_after_preload_answer() {
+        QTemporaryDir td;
+        Rig r(td.path().toStdString() + "/rsc");
+        std::vector<uint32_t> ids;
+        std::vector<Bytes> files;
+        Bytes list;
+        for (int i = 0; i < 128; ++i) {
+            files.push_back(bigFile(400 + i, 256 + size_t(i)));
+            ids.push_back(resId(files.back()));
+            putLe32(list, ids.back());
+            list.push_back(3);
+        }
+        bool serverOpen = false;
+        int ignored = 0;
+        Bytes serverRequest;
+        r.onSend = [&](uint16_t type, ByteSpan body) {
+            if (type != C2S::ResourceDeclare) return;
+            if (serverOpen) {
+                ++ignored;
+                return;
+            }
+            serverOpen = true;
+            serverRequest.assign(body.begin(), body.end());
+        };
+        r.p->onResList(list);
+        r.p->prioritize(std::vector<uint32_t>(ids.begin() + 80, ids.begin() + 104));
+        auto answer = [&](uint32_t rid) {
+            QVERIFY(serverOpen);
+            const Bytes request = serverRequest;
+            serverOpen = false;
+            std::vector<std::pair<const Bytes*, uint32_t>> records;
+            for (size_t p = 0; p < request.size(); p += 4) {
+                const uint32_t ordinal = le32(&request[p]);
+                records.push_back({&files[ordinal], ids[ordinal]});
+            }
+            r.serveBundle(rid, records);
+        };
+        answer(0xb000);  // background list head
+        answer(0xb001);  // all 24 urgent ids fit in the next batch
+        for (int i = 0; i < 3; ++i) r.p->tick();
+        QCOMPARE(ignored, 0);
+        QCOMPARE(r.p->stats().verified, uint64_t(8 + 24));
+        for (size_t i = 80; i < 104; ++i) QCOMPARE(r.p->stateOf(ids[i]), "stored");
     }
 
     // A batch's gzip bundle holds one record per declared id, each ciphered under its own 0x000e id, which the record header does not carry.
@@ -530,7 +705,13 @@ private slots:
             r.p->onFrame(dataFrame(0xA00, 1, 3, 0, aHead));  // same packet: a keep-alive beat, not a conflict
         }
         QCOMPARE(r.p->stats().declExpired, uint64_t(8));
+        QCOMPARE(r.p->stats().declExpiredTotal, uint64_t(8));
         QCOMPARE(r.count(C2S::ResourceDeclare), 3);  // its slot is free: C = 16..23 goes out
+        const ResourceWireState wire = r.p->wireState();
+        QVERIFY(wire.hasUnanswered);
+        QCOMPARE(wire.oldestUnansweredAgeMs, uint64_t(33000));  // expired B remains oldest for late-answer matching
+        QCOMPARE(wire.outstandingBatchSize, size_t(8));         // C now owns the live slot
+        QVERIFY(!wire.outstandingBatchUrgent);
         r.p->onFrame(dataFrame(0xA00, 2, 3, half, aTail));  // A lands
         r.serveBundle(0xB00, recsOf(8));  // DD answers B after all - late, not never
         r.serveBundle(0xC00, recsOf(16));
@@ -538,6 +719,8 @@ private slots:
         QCOMPARE(r.p->stats().unverified, uint64_t(0));
         QCOMPARE(r.p->stats().offerMismatch, uint64_t(0));  // no offer was guessed onto the wrong batch
         QCOMPARE(r.p->stats().declExpired, uint64_t(0));    // answered: no longer counted as expired
+        QCOMPARE(r.p->stats().declExpiredTotal, uint64_t(8));  // historical total never decreases
+        QCOMPARE(r.p->stats().offers, uint64_t(3));
         QCOMPARE(r.p->outstandingBatches(), size_t(0));
         QCOMPARE(r.p->pending(), size_t(0));
     }

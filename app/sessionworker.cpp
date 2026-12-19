@@ -1516,12 +1516,19 @@ net::SessionEnding SessionWorker::runSession(net::Session& s, bool first, bool a
                     d.resUnverified = s.resources().stats().unverified;
                     {
                         const auto& rs = s.resources().stats();
+                        const auto wire = s.resources().wireState();
                         d.resDeclared = rs.declared;
                         d.resExpired = rs.declExpired;
+                        d.resExpiredTotal = rs.declExpiredTotal;
                         d.resSkipped = rs.declSkipped;
                         d.resWaiting = rs.waitingReads;
                         d.resBytes = rs.bytesStored;
                         d.resDataFrames = rs.dataFrames;
+                        d.resOffers = rs.offers;
+                        d.resHasUnanswered = wire.hasUnanswered;
+                        d.resOldestUnansweredAgeMs = wire.oldestUnansweredAgeMs;
+                        d.resOutstandingBatchSize = uint32_t(wire.outstandingBatchSize);
+                        d.resOutstandingUrgent = wire.outstandingBatchUrgent;
                         d.resRetried = rs.declRetried;
                         d.resGaveUp = rs.declGaveUp;
                         d.resXferTimeouts = rs.xferTimeouts;

@@ -52,8 +52,11 @@ struct WorkerState {
     bool entityDeferred = false, iconsUnfinished = false, visibilityDeferred = false;
     uint64_t composed = 0, published = 0;
     uint64_t resList = 0, resStored = 0, resPending = 0, resMissing = 0, resUnverified = 0;
-    uint64_t resDeclared = 0, resExpired = 0, resSkipped = 0, resWaiting = 0, resBytes = 0, resDataFrames = 0;
+    uint64_t resDeclared = 0, resExpired = 0, resExpiredTotal = 0, resSkipped = 0, resWaiting = 0, resBytes = 0;
+    uint64_t resDataFrames = 0, resOffers = 0, resOldestUnansweredAgeMs = 0;
     uint64_t resRetried = 0, resGaveUp = 0, resXferTimeouts = 0;
+    bool resHasUnanswered = false, resOutstandingUrgent = false;
+    uint32_t resOutstandingBatchSize = 0;
     // Which atoms (by name) lack which icon file and where the pump has it ("id=.. ord=.. pump=.. x2 'a mob'"), at most
     // a dozen; empty when nothing the map asked for is missing.
     QString missingDetail;

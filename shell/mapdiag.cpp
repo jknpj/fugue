@@ -86,16 +86,23 @@ QStringList build(const State& s) {
                    .arg(w.resPending)
                    .arg(w.resMissing)
                    .arg(w.resUnverified);
-        out << QStringLiteral("resource wire: declared=%1 expired=%2 re-declared-late=%3 retried=%4 gave-up=%5 xfer-timeouts=%6 data-frames=%7 stored-bytes=%8 waiting-reads=%9")
-                   .arg(w.resDeclared)
-                   .arg(w.resExpired)
-                   .arg(w.resSkipped)
-                   .arg(w.resRetried)
-                   .arg(w.resGaveUp)
-                   .arg(w.resXferTimeouts)
-                   .arg(w.resDataFrames)
-                   .arg(w.resBytes)
-                   .arg(w.resWaiting);
+         out << QStringLiteral("resource wire: declared=%1 expired=%2 expired-total=%3 re-declared-late=%4 retried=%5 gave-up=%6 xfer-timeouts=%7 data-frames=%8 offers=%9 oldest-unanswered-age=%10 outstanding-batch=%11 stored-bytes=%12 waiting-reads=%13")
+                    .arg(w.resDeclared)
+                    .arg(w.resExpired)
+                    .arg(w.resExpiredTotal)
+                    .arg(w.resSkipped)
+                    .arg(w.resRetried)
+                    .arg(w.resGaveUp)
+                    .arg(w.resXferTimeouts)
+                    .arg(w.resDataFrames)
+                    .arg(w.resOffers)
+                    .arg(w.resHasUnanswered ? QStringLiteral("%1s").arg(double(w.resOldestUnansweredAgeMs) / 1000.0, 0, 'f', 1)
+                                             : QStringLiteral("-"))
+                    .arg(w.resOutstandingBatchSize
+                             ? QStringLiteral("%1/%2").arg(w.resOutstandingBatchSize).arg(w.resOutstandingUrgent ? "urgent" : "background")
+                             : QStringLiteral("-"))
+                    .arg(w.resBytes)
+                    .arg(w.resWaiting);
         if (!w.missingDetail.isEmpty()) out << QStringLiteral("missing icons: ") + w.missingDetail;
     } else {
         out << QStringLiteral("scene: no scene prepared yet");
@@ -150,7 +157,19 @@ QString signature(const State& s) {
         k += QStringLiteral("c%1,%2,").arg(c->entries).arg(c->ready);
         for (int i = 0; i < 13; ++i) k += QString::number(c->byStatus[i]) + ',';
     }
-    k += QStringLiteral("|res%1,%2,%3,%4|").arg(w.resList).arg(w.resStored).arg(w.resPending).arg(w.resMissing);
+    k += QStringLiteral("|res%1,%2,%3,%4,%5,%6,%7,%8,%9,%10,%11,%12|")
+             .arg(w.resList)
+             .arg(w.resStored)
+             .arg(w.resPending)
+             .arg(w.resMissing)
+             .arg(w.resExpired)
+             .arg(w.resExpiredTotal)
+             .arg(w.resOffers)
+             .arg(w.resHasUnanswered)
+             .arg(w.resOldestUnansweredAgeMs / 1000)
+             .arg(w.resOutstandingBatchSize)
+             .arg(w.resOutstandingUrgent)
+             .arg(w.resDataFrames);
     k += QString::number(qHash(w.missingDetail));
     // Failure counters are cumulative and a frame that keeps failing moves them every frame: keep only whether each
     // kind of failure is present, so a sustained failure is reported once (and again on the heartbeat), not every gap.

@@ -90,6 +90,17 @@ private slots:
         w.resStored = 90;
         w.resPending = 10;
         w.resMissing = 2;
+        w.resDeclared = 124;
+        w.resExpired = 8;
+        w.resExpiredTotal = 16;
+        w.resDataFrames = 4;
+        w.resOffers = 7;
+        w.resHasUnanswered = true;
+        w.resOldestUnansweredAgeMs = 12345;
+        w.resOutstandingBatchSize = 8;
+        w.resOutstandingUrgent = true;
+        w.resBytes = 302729;
+        w.resWaiting = 20646;
         mapdiag::worker(w);
         mapdiag::GuiState g;
         g.backend = "OpenGL ES 2.0";
@@ -107,11 +118,21 @@ private slots:
         const QString text = mapdiag::segments().join('\n');
         for (const char* want : {"eye=72,89 z=1", "sight=0x300", "see_invisible=60", "sprites=5 by plane: -2:3 -1:2",
                                  "masters: -1=ok", "incomplete=icons", "Missing=2", "MalformedSource=1", "UNFINISHED",
-                                 "stored=90 pending=10 missing-now=2", "backend=OpenGL ES 2.0", "submitted=50 paints=52",
+                                  "stored=90 pending=10 missing-now=2",
+                                  "resource wire: declared=124 expired=8 expired-total=16", "data-frames=4 offers=7",
+                                  "oldest-unanswered-age=12.3s outstanding-batch=8/urgent", "stored-bytes=302729 waiting-reads=20646",
+                                  "backend=OpenGL ES 2.0", "submitted=50 paints=52",
                                  "skipped-sprites=3 texture=3", "float-surfaces=NO refused-planes=-1,13", "max-texture=2048", "largest-failed=4096x64",
                                  "limit 2048"})
             QVERIFY2(text.contains(want), want);
         QVERIFY(mapdiag::section().startsWith("===== map diag (this run"));
+    }
+
+    void resourceWireSnapshotUsesDashesWithoutOutstandingDeclarations() {
+        begin();
+        mapdiag::worker(scene(1));
+        const QString text = mapdiag::segments().join('\n');
+        QVERIFY(text.contains("oldest-unanswered-age=- outstanding-batch=-"));
     }
 
     void logsOnChangeButNotFasterThanTheGap() {

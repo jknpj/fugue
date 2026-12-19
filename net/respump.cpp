@@ -104,6 +104,24 @@ size_t ResourcePump::inFlight() const {
     return n;
 }
 
+ResourceWireState ResourcePump::wireState() const {
+    const uint64_t now = nowMs();
+    ResourceWireState state;
+    for (const Batch& b : out_) {
+        if (!b.answered) {
+            if (!state.hasUnanswered) {
+                state.hasUnanswered = true;
+                state.oldestUnansweredAgeMs = now >= b.sentMs ? now - b.sentMs : 0;
+            }
+            if (!b.expired && !state.outstandingBatchSize) {
+                state.outstandingBatchSize = b.decls.size();
+                state.outstandingBatchUrgent = b.urgent;
+            }
+        }
+    }
+    return state;
+}
+
 size_t ResourcePump::nextBackgroundBatch() const {
     if (bytesPerOrd_ <= 0) return kFirstBatch;
     double n = kTargetBatchBytes / bytesPerOrd_;
@@ -227,6 +245,7 @@ void ResourcePump::tick() {
         if (!b.answered && !b.expired && b.sentMs + kDeclExpiryMs < now) {
             b.expired = true;
             st_.declExpired += b.decls.size();
+            st_.declExpiredTotal += b.decls.size();
         }
     // A transfer that stalled mid-stream (the offer arrived, then no data frame for kXferIdleMs) is dropped and its batch
     // settled as failed, so its unstored ids go through the same bounded retry as any other lost answer.

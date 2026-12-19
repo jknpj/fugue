@@ -30,6 +30,7 @@ struct ResourceStats {
     uint64_t declFrames = 0;  // ResourceDeclare frames sent (each batches 1..32 ordinals, sized by bytes)
     uint64_t declExpired =
         0;  // ordinals whose declaration is past the expiry and still unanswered (a late answer subtracts again)
+    uint64_t declExpiredTotal = 0;  // cumulative ordinals whose unanswered declaration reached the expiry
     uint64_t declSkipped =
         0;  // ordinals of batches DD answered PAST (content said a later batch was answered): declared again
     uint64_t offerMismatch = 0;  // load_rsc offers whose content answered a batch other than the positional guess
@@ -53,6 +54,13 @@ struct ResourceStats {
     uint64_t xferTimeouts = 0; // transfers dropped because no data frame arrived for kXferIdleMs
 };
 
+struct ResourceWireState {
+    bool hasUnanswered = false;
+    uint64_t oldestUnansweredAgeMs = 0;
+    size_t outstandingBatchSize = 0;  // unanswered and not expired; holds the declaration slot
+    bool outstandingBatchUrgent = false;
+};
+
 class ResourcePump {
 public:
     using Send = std::function<bool(uint16_t type, ByteSpan plainBody)>;
@@ -67,6 +75,7 @@ public:
     void tick();
 
     const ResourceStats& stats() const { return st_; }
+    ResourceWireState wireState() const;
     const std::string& storeDir() const { return dir_; }
     RscStore& store() { return *rs_; }
     // Verified read of a stored/cached file (re-hashes; a bad file is deleted). On failure it is queued for declaration again.
