@@ -6,8 +6,8 @@ namespace {
 // "%ON%" is replaced. No raw-string delimiter clash: the script never contains )JS".
 const char* kScript = R"JS((function () {
 if (window.top !== window || window.__fugueCompactTabs) return;
-var ON = %ON%, STAT = %STAT%, PCOL = %PCOL%, panelMode = false, panelTimer = null, toggle = null, container = null, bar = null, label = null, overlay = null, observer = null, scheduled = false;
-var SHORT = 32, MINTABS = 3;
+var ON = %ON%, STAT = %STAT%, PCOL = %PCOL%, panelMode = false, panelTimer = null, toggle = null, container = null, bar = null, label = null, overlay = null, observer = null, scheduled = false, labelClickHandler = null;
+var SHORT = 32, MINTABS = 3, nativeOwnerWanted = false, nativeOwner = false, lastNativeLabel = null;
 function norm(s) { return String(s == null ? '' : s).replace(/\s+/g, ' ').trim(); }
 function shown(el) {
   if (!el || !el.getBoundingClientRect) return false;
@@ -189,10 +189,17 @@ function refreshLabel() {
   if (!container || !label || !labelTextNode) return;
   var cur = current(), tabs = tabsOf(container);
   var text = cur ? norm(cur.textContent) : (tabs.length ? norm(tabs[0].textContent) : '');
-  if (text === labelText) return;  // rewriting it would mutate the observed page for nothing
-  labelText = text;
-  labelTextNode.nodeValue = text;
+  if (text !== labelText) {
+    labelText = text;
+    labelTextNode.nodeValue = text;
+  }
+  if (nativeOwner && text !== lastNativeLabel) {
+    lastNativeLabel = text;
+    tell('status-label:' + encodeURIComponent(text));
+  }
 }
+)JS"
+R"JS(
 function tell(op) { try { window.cef_to_byond('byond://__fugue_compact?op=' + op); } catch (x) {} }
 // A one-time diagnostic for Logs -> Copy: class/id names only, never text.
 function pathOf(el) {
@@ -273,6 +280,8 @@ function openList() { if (container) openListFor(tabsOf(container), current()); 
 function openChatList() { var t = chatTabs(); openListFor(t, activeChat(t)); }
 function uninstall() {
   closeList();
+  nativeOwner = nativeOwnerWanted = false;
+  lastNativeLabel = null;
   var h = hideEl || container;
   if (h && h.dataset && h.dataset.fugueTabsHidden) {
     h.style.display = h.dataset.fugueOldDisplay || '';
@@ -293,6 +302,7 @@ function uninstall() {
     palette = null;  // the next install reads the colours again
     panelMode = false;
   }
+  if (container && labelClickHandler) container.removeEventListener('click', labelClickHandler, true);
   if (bar && bar.parentNode) bar.parentNode.removeChild(bar);
   bar = null; label = null; labelTextNode = null; labelText = null; toggle = null; restoreBtn = null; chatBtn = null; chatTextNode = null; chatText = null; container = null; hideEl = null;
   if (observer) { observer.disconnect(); observer = null; }
@@ -658,10 +668,14 @@ function install() {
   bar = buildBar();
   h.parentNode.insertBefore(bar, h);
   h.style.setProperty('display', 'none', 'important');
+  nativeOwner = nativeOwnerWanted && !panelMode;
+  if (nativeOwner) bar.style.display = 'none';
   if (toggle) toggle.style.display = STAT ? 'block' : 'none';
   if (chatBtn) chatBtn.style.display = 'none';
   refreshLabel();
   sendDiag();
+  labelClickHandler = function () { setTimeout(refreshLabel, 0); };
+  c.addEventListener('click', labelClickHandler, true);
   observer = new MutationObserver(function () { schedule(); });
   observer.observe(c, { childList: true, subtree: true, attributes: true, characterData: true });
   return true;
@@ -671,7 +685,26 @@ function schedule() { if (scheduled) return; scheduled = true; setTimeout(apply,
 window.__fugueCompactTabs = function (on) { ON = !!on; schedule(); };
 window.__fugueCompactClose = function () { return closeList(); };
 window.__fugueCompactStatus = function (offered) { STAT = !!offered; if (toggle && !panelMode) toggle.style.display = STAT ? 'block' : 'none'; };
-window.__fugueCompactTabsState = function () { return { on: ON, installed: !!container, label: label ? label.textContent : '', toggle: !!toggle && toggle.style.display !== 'none' }; };
+window.__fugueCompactNativeStatus = function (on) {
+  nativeOwnerWanted = !!on;
+  if (panelMode) return false;  // NSV/Bee already owns a combined stat/chat row.
+  var wasOwner = nativeOwner;
+  nativeOwner = nativeOwnerWanted && !!container;
+  if (bar) bar.style.display = nativeOwner ? 'none' : 'flex';
+  if (nativeOwner) {
+    if (!wasOwner) lastNativeLabel = null;
+    refreshLabel();
+  } else {
+    lastNativeLabel = null;
+  }
+  return nativeOwner;
+};
+window.__fugueCompactOpenStatusList = function () {
+  if (!nativeOwner || panelMode) return false;
+  openList();
+  return !!overlay;
+};
+window.__fugueCompactTabsState = function () { return { on: ON, installed: !!container, label: label ? label.textContent : '', toggle: !!toggle && toggle.style.display !== 'none', nativeOwner: nativeOwner, nativeOwnerWanted: nativeOwnerWanted }; };
 window.__fugueCompactStats = function () { return { applies: applies, diags: diags }; };
 // Tabs are often created after load: watch the document until a strip shows up, then the strip itself.
 function start() {

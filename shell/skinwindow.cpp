@@ -250,6 +250,13 @@ SkinWindow::SkinWindow(QWidget* parent) : QWidget(parent), live_(std::make_share
     connect(host_, &BrowseHost::byondLink, this, &SkinWindow::byondLink);
     connect(host_, &BrowseHost::compactCommand, this, [this](const QString& op) {
         if (op == QLatin1String("toggle-status")) toggleStatusPane();
+        else if (op.startsWith(QLatin1String("status-label:"))) {
+            statusTabLabel_ = op.mid(QStringLiteral("status-label:").size());
+            if (statusShow_ && nativeStatusToolbar_ && !statusApplied_) {
+                const int textWidth = std::max(0, statusShow_->width() - 28);
+                statusShow_->setText(statusShow_->fontMetrics().elidedText(statusTabLabel_, Qt::ElideRight, textWidth));
+            }
+        }
         else if (op == QLatin1String("panel-collapsed")) compact::setPageStatCollapsed(true);  // the tgui panel page's own stat part
         else if (op == QLatin1String("panel-shown")) compact::setPageStatCollapsed(false);
         else if (op == QLatin1String("list-open")) compact::setPageListOpen(true);
@@ -878,6 +885,12 @@ void SkinWindow::apply(const skin::SkinSnapshot& s) {
             if (!show && !(c.runtimeIdentity && c.type == "BROWSER")) continue;
             QWidget* w = makeWidget(c);
             if (!w) continue;
+            if (auto* browser = qobject_cast<BrowserPane*>(w))
+                connect(browser, &BrowserPane::becameReady, this, [this] { placeStatusShowButton(); });
+#if FUGUE_HTML_WEBENGINE
+            if (auto* browser = qobject_cast<BrowserPane*>(w))
+                connect(browser, &QWebEngineView::loadFinished, this, [this](bool) { placeStatusShowButton(); });
+#endif
             w->setProperty("runtimeIdentity", QVariant::fromValue<qulonglong>(c.runtimeIdentity));
             w->setObjectName(QString::fromStdString(key));
             w->setProperty("fugueControl", QString::fromStdString(key));
@@ -917,7 +930,8 @@ void SkinWindow::apply(const skin::SkinSnapshot& s) {
                     break;
                 }
             }
-            const bool sharedTopRow = topMenu && statusSplit_.box.x1 >= topMenu->geometry().right() + 1 + 100;
+            const bool sharedTopRow = topMenu && !statusBrowserKey_.empty() &&
+                statusSplit_.box.x1 >= topMenu->geometry().right() + 1 + 173;
             if (sharedTopRow) {
                 const int rowBottom = topMenu->geometry().bottom() + 1;
                 next.setY(std::max(next.y(), rowBottom));
@@ -977,6 +991,10 @@ void SkinWindow::apply(const skin::SkinSnapshot& s) {
             statusSeen = statusKnown_ = true;
             statusPath_ = found.path;
             statusFirst_ = found.firstIsStatus;
+            statusBrowserKey_.clear();
+            for (const skin::Control& c : s.tree.controls)
+                if (c.type == "BROWSER" && !c.rect.empty() && skin::nameHas(c.name, {"stat", "info"}))
+                    statusBrowserKey_ = c.window + "." + c.name;
             for (const skin::Splitter& sp : s.tree.splitters)
                 if (sp.path == found.path) statusSplit_ = sp;
         } else if (statusKnown_ && !statusPath_.empty()) {
@@ -985,8 +1003,10 @@ void SkinWindow::apply(const skin::SkinSnapshot& s) {
             for (const skin::Splitter& sp : s.tree.splitters)
                 if (sp.path == statusPath_ && !sp.box.empty()) statusSplit_ = sp;
         }
-    } else
+    } else {
         statusKnown_ = false;
+        statusBrowserKey_.clear();
+    }
     // Remembered across sessions: a status pane left collapsed comes back collapsed; leaving compact mode restores it.
     // The pane showing again while the split is collapsed means the player dragged the divider out: that is a restore.
     if (statusSeen && statusApplied_ && !statusPending_) {
@@ -1018,6 +1038,41 @@ void SkinWindow::apply(const skin::SkinSnapshot& s) {
             Qt::QueuedConnection);
     }
     placeStatusShowButton();
+    if (nativeStatusToolbar_ && !statusApplied_ && statusShow_) {
+        const int rowBottom = statusShow_->geometry().bottom() + 1;
+        for (const skin::Control& c : s.tree.controls) {
+            const std::string controlKey = c.window + "." + c.name;
+            if (controlKey != statusBrowserKey_ || c.type != "BROWSER" || c.rect.empty()) continue;
+            const auto it = widgets_.find(controlKey);
+            if (it == widgets_.end()) continue;
+            QRect browser(c.rect.x0, c.rect.y0 + menuBarHeight(), c.rect.dx(), c.rect.dy());
+            if (browser.y() < rowBottom) {
+                const int shift = rowBottom - browser.y();
+                browser.setY(rowBottom);
+                browser.setHeight(std::max(0, browser.height() - shift));
+                it->second->setGeometry(browser);
+            }
+            break;
+        }
+    }
+    if (nativeStatusToolbar_ && statusApplied_ && statusShow_) {
+        const int rowBottom = std::max(statusShow_->geometry().bottom(),
+                                       statusHide_ && statusHide_->isVisible() ? statusHide_->geometry().bottom()
+                                                                               : statusShow_->geometry().bottom()) + 1;
+        for (const skin::Control& c : s.tree.controls) {
+            if (c.type != "BROWSER" || !skin::nameHas(c.name, {"chat", "output"}) || c.rect.empty()) continue;
+            const std::string controlKey = c.window + "." + c.name;
+            const auto it = widgets_.find(controlKey);
+            if (it == widgets_.end()) continue;
+            QRect browser(c.rect.x0, c.rect.y0 + menuBarHeight(), c.rect.dx(), c.rect.dy());
+            if (browser.y() < rowBottom) {
+                const int shift = rowBottom - browser.y();
+                browser.setY(rowBottom);
+                browser.setHeight(std::max(0, browser.height() - shift));
+                it->second->setGeometry(browser);
+            }
+        }
+    }
     for (StatPanelWidget* sp : infos_) sp->setStatusToggleVisible(statusToggleAvailable());
     applyStatusOfferToPages();
 
@@ -1569,10 +1624,7 @@ void SkinWindow::foldButtons(const skin::SkinSnapshot& s) {
                     if (it == folds_.end()) return;
                     QStringList labels = it->second.labels;
                     const QStringList commands = it->second.commands;
-                    const bool pageOwnsStatusToggle = std::any_of(folds_.begin(), folds_.end(), [this](const auto& entry) {
-                        return entry.second.button && entry.second.button->y() <= menuBarHeight() + 4;
-                    });
-                    if (statusToggleAvailable() && !pageOwnsStatusToggle)
+                    if (statusToggleAvailable() && !nativeStatusToolbar_)
                         labels << (statusApplied_ ? QStringLiteral("Show status") : QStringLiteral("Hide status"));
                     CompactListPopup::open(it->second.button, labels, -1, [this, commands](int i) {
                         if (i == int(commands.size())) return toggleStatusPane();  // the extra entry
@@ -1599,32 +1651,8 @@ void SkinWindow::foldButtons(const skin::SkinSnapshot& s) {
 }
 
 void SkinWindow::placeStatusShowButton() {
-    const bool want = compact_ && statusKnown_ && statusApplied_;
-    if (!want) {
-        if (statusShow_) statusShow_->hide();
-        return;
-    }
-    if (!statusShow_) {
-        statusShow_ = new QPushButton(this);
-        statusShow_->setObjectName("statusShowButton");
-        statusShow_->setFocusPolicy(Qt::NoFocus);
-        statusShow_->setAccessibleName(QStringLiteral("Show status"));
-        connect(statusShow_, &QPushButton::clicked, this, &SkinWindow::toggleStatusPane);
-    }
-    // When the skin has a top native toolbar, put Status beside its content-sized Menu button.
-    // Layouts without that toolbar retain the restore-row fallback below.
     const bool vert = statusSplit_.vert;
-    compactIcon::Glyph arrow;  // drawn: points the way the pane opens
-    if (vert)
-        arrow = statusFirst_ ? compactIcon::Glyph::Right : compactIcon::Glyph::Left;
-    else
-        arrow = statusFirst_ ? compactIcon::Glyph::Down : compactIcon::Glyph::Up;
-    statusShow_->setIcon(compactIcon::make(arrow, statusShow_->fontMetrics().height(), statusShow_->palette().buttonText().color()));
-    statusShow_->setIconSize(QSize(statusShow_->fontMetrics().height(), statusShow_->fontMetrics().height()));
-    statusShow_->setText(QStringLiteral("Status"));
-    statusShow_->setToolTip(QStringLiteral("Show status"));
     const skin::Rect& box = statusSplit_.box;
-    int w = 112, x = box.x0, y = box.y0 + menuBarHeight();
     QWidget* topMenu = nullptr;
     for (const auto& [key, row] : folds_) {
         Q_UNUSED(key);
@@ -1633,19 +1661,92 @@ void SkinWindow::placeStatusShowButton() {
             break;
         }
     }
-    const bool sharedTopRow = !vert && topMenu &&
-        box.x1 >= topMenu->geometry().right() + 1 + 100;
+    const bool sharedTopRow = !vert && topMenu && !statusBrowserKey_.empty() &&
+        box.x1 >= topMenu->geometry().right() + 1 + 173;
+    nativeStatusToolbar_ = sharedTopRow;
+    // The page owns the native selector only for the detected statbrowser in the status pane.
+    // Tgui chat panels (NSV/Bee) have their own combined selector row and remain untouched.
+    const std::string owner = sharedTopRow ? statusBrowserKey_ : std::string();
+    if (nativeStatusOwnerKey_ != owner) {
+        const auto old = widgets_.find(nativeStatusOwnerKey_);
+        auto* browser = old == widgets_.end() ? nullptr : qobject_cast<BrowserPane*>(old->second);
+        if (browser && browser->page())
+            browser->page()->runJavaScript(QStringLiteral("window.__fugueCompactNativeStatus&&window.__fugueCompactNativeStatus(false)"));
+        nativeStatusOwnerKey_ = owner;
+    }
+    if (!owner.empty()) {
+        const auto it = widgets_.find(owner);
+        auto* browser = it == widgets_.end() ? nullptr : qobject_cast<BrowserPane*>(it->second);
+        if (browser && browser->page())
+            browser->page()->runJavaScript(QStringLiteral("window.__fugueCompactNativeStatus&&window.__fugueCompactNativeStatus(true)"));
+    }
+
+    const bool show = compact_ && statusKnown_ && (statusApplied_ || sharedTopRow);
+    if (!show) {
+        if (statusShow_) statusShow_->hide();
+        if (statusHide_) statusHide_->hide();
+        nativeStatusToolbar_ = false;
+        return;
+    }
+    if (!statusShow_) {
+        statusShow_ = new QPushButton(this);
+        statusShow_->setObjectName("statusShowButton");
+        statusShow_->setFocusPolicy(Qt::NoFocus);
+        connect(statusShow_, &QPushButton::clicked, this, [this] {
+            if (statusApplied_) {
+                toggleStatusPane();
+                return;
+            }
+            const auto it = widgets_.find(statusBrowserKey_);
+            auto* browser = it == widgets_.end() ? nullptr : qobject_cast<BrowserPane*>(it->second);
+            if (browser && browser->page())
+                browser->page()->runJavaScript(QStringLiteral("window.__fugueCompactOpenStatusList&&window.__fugueCompactOpenStatusList()"));
+        });
+    }
+    int w = 112, x = box.x0, y = box.y0 + menuBarHeight();
     if (sharedTopRow) {
-        w = 100;
+        w = 120;
         x = topMenu->geometry().right() + 5;
         y = topMenu->geometry().y();
     } else if (!vert) {
         w = std::max(0, box.dx());
+    } else if (!statusFirst_) {
+        x = box.x1 - w;
     }
-    else if (!statusFirst_) x = box.x1 - w;
+    statusShow_->setAccessibleName(statusApplied_ ? QStringLiteral("Show status") : QStringLiteral("Select status tab"));
+    statusShow_->setToolTip(statusApplied_ ? QStringLiteral("Show status") : QStringLiteral("Select status tab"));
+    if (statusApplied_) {
+        compactIcon::Glyph arrow = vert ? (statusFirst_ ? compactIcon::Glyph::Right : compactIcon::Glyph::Left)
+                                        : (statusFirst_ ? compactIcon::Glyph::Down : compactIcon::Glyph::Up);
+        statusShow_->setIcon(compactIcon::make(arrow, statusShow_->fontMetrics().height(), statusShow_->palette().buttonText().color()));
+        statusShow_->setIconSize(QSize(statusShow_->fontMetrics().height(), statusShow_->fontMetrics().height()));
+        statusShow_->setText(QStringLiteral("Status"));
+    } else {
+        statusShow_->setIcon(QIcon());
+        statusShow_->setText(statusShow_->fontMetrics().elidedText(statusTabLabel_, Qt::ElideRight, std::max(0, w - 24)));
+    }
     statusShow_->setGeometry(x, y, w, skin::kStatusRestoreRow);
     statusShow_->show();
     statusShow_->raise();
+
+    if (!statusHide_) {
+        statusHide_ = new QPushButton(this);
+        statusHide_->setObjectName("statusHideButton");
+        statusHide_->setFocusPolicy(Qt::NoFocus);
+        statusHide_->setAccessibleName(QStringLiteral("Hide status"));
+        statusHide_->setToolTip(QStringLiteral("Hide status"));
+        statusHide_->setIcon(compactIcon::make(compactIcon::Glyph::Up, statusHide_->fontMetrics().height(),
+                                                statusHide_->palette().buttonText().color()));
+        statusHide_->setIconSize(QSize(statusHide_->fontMetrics().height(), statusHide_->fontMetrics().height()));
+        connect(statusHide_, &QPushButton::clicked, this, &SkinWindow::toggleStatusPane);
+    }
+    if (sharedTopRow && !statusApplied_) {
+        statusHide_->setGeometry(x + w + 4, y, 44, skin::kStatusRestoreRow);
+        statusHide_->show();
+        statusHide_->raise();
+    } else {
+        statusHide_->hide();
+    }
 }
 
 void SkinWindow::applyStatusOfferToPages() {

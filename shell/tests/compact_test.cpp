@@ -1078,48 +1078,86 @@ window "chatpane"
         QVERIFY(chat);
         QSignalSpy statsLoaded(stats, &QWebEngineView::loadFinished);
         QSignalSpy chatLoaded(chat, &QWebEngineView::loadFinished);
-        stats->showHtml("<html><body style='margin:0;background:#262626;color:white'>Status / Ghost / verbs</body></html>");
+        stats->showHtml("<!doctype html><html><body style='margin:0;background:#262626;color:white'>"
+                        "<div id='menu'><div class='button'><a class='active'>Status</a></div>"
+                        "<div class='button'><a>Faction</a></div><div class='button'><a>Admin</a></div></div>"
+                        "<div id='statcontent'>Synthetic status rows</div>"
+                        "<script>window.picked='';document.querySelectorAll('#menu .button').forEach(function(b){"
+                        "b.addEventListener('click',function(){var a=b.querySelector('a');window.picked=a.textContent;"
+                        "document.querySelectorAll('#menu a').forEach(function(x){x.className=x===a?'active':''})})})</script>"
+                        "</body></html>");
         chat->showHtml("<html><body style='margin:0;background:#111;color:white'>Synthetic chat surface</body></html>");
         QTRY_VERIFY_WITH_TIMEOUT(!statsLoaded.isEmpty(), 5000);
         QTRY_VERIFY_WITH_TIMEOUT(!chatLoaded.isEmpty(), 5000);
+        eval(stats, "window.cef_to_byond=function(url){location.href=url}");
+        eval(stats, statTabsCompactScript(true, true, false));
+        QTRY_VERIFY_WITH_TIMEOUT(eval(stats, "!!window.__fugueCompactTabsState&&window.__fugueCompactTabsState().installed").toBool(), 5000);
+        w.resize(401, 300);
+        w.syncFromLive();  // apply the native owner after the synthetic page installs its compact bridge
 
         const int expandedTop = chat->geometry().top();
-        QVERIFY(expandedTop > 0);
-        const QString shots = qEnvironmentVariable("FUGUE_SHOT_DIR");
-        if (!shots.isEmpty()) QVERIFY(w.grab().save(QDir(shots).filePath("status-browser-expanded.png")));
-        w.toggleStatusPane();
-        auto* restore = w.statusShowButton();
         auto* menu = qobject_cast<QPushButton*>(w.compactMenuButton("linkpane.b1"));
-        QVERIFY(restore && restore->isVisible());
+        auto* status = w.statusShowButton();
+        auto* collapse = w.findChild<QPushButton*>("statusHideButton");
         QVERIFY(menu && menu->isVisible());
-        QVERIFY(menu->width() <= 120);  // Menu is content-sized, not stretched across the row
-        QVERIFY(menu->height() >= 44);
+        QVERIFY(status && status->isVisible());
+        QVERIFY(collapse && collapse->isVisible());
+        QVERIFY(menu->width() <= 120);
+        QCOMPARE(status->geometry().top(), menu->geometry().top());
+        QVERIFY(status->geometry().left() > menu->geometry().right());
+        QCOMPARE(collapse->geometry().top(), menu->geometry().top());
+        QCOMPARE(stats->geometry().top(), std::max(collapse->geometry().bottom(), status->geometry().bottom()) + 1);
+        QVERIFY(eval(stats, "window.__fugueCompactTabsState().nativeOwnerWanted").toBool());
+        QVERIFY(eval(stats, "window.__fugueCompactTabsState().nativeOwner").toBool());
+        QTRY_COMPARE_WITH_TIMEOUT(status->text(), QString("Status"), 3000);
+        QTRY_VERIFY_WITH_TIMEOUT(eval(stats, "getComputedStyle(document.getElementById('fugue-compact-tabs')).display==='none'").toBool(), 3000);
+        QVERIFY(chat->geometry().top() >= std::max(collapse->geometry().bottom(), status->geometry().bottom()) + 1);
+        QTRY_COMPARE_WITH_TIMEOUT(status->text(), QString("Status"), 3000);
+        status->click();
+        QTRY_VERIFY_WITH_TIMEOUT(eval(stats, "!!document.getElementById('fugue-compact-list')").toBool(), 3000);
+        QVERIFY(eval(stats, "!!Array.from(document.querySelectorAll('#fugue-compact-list div')).find(function(r){return r.textContent.trim()==='Faction'})").toBool());
+        eval(stats, "Array.from(document.querySelectorAll('#fugue-compact-list div')).find(function(r){return r.textContent.trim()==='Faction'}).click()");
+        QTRY_COMPARE_WITH_TIMEOUT(eval(stats, "window.picked").toString(), QString("Faction"), 3000);
+        QTRY_COMPARE_WITH_TIMEOUT(eval(stats, "window.__fugueCompactTabsState().label").toString(), QString("Faction"), 3000);
+        QVERIFY(eval(stats, "window.__fugueCompactTabsState().nativeOwner").toBool());
+        QTRY_COMPARE_WITH_TIMEOUT(status->text(), QString("Faction"), 3000);
+        QVERIFY(eval(stats, "getComputedStyle(document.getElementById('fugue-compact-tabs')).display==='none'").toBool());
         const int latinFont = QFontDatabase::addApplicationFont(QStringLiteral("C:/Windows/Fonts/arial.ttf"));
         if (latinFont >= 0) {
             const QFont readable(QFontDatabase::applicationFontFamilies(latinFont).first(), 10);
             menu->setFont(readable);
-            restore->setFont(readable);
+            status->setFont(readable);
+            collapse->setFont(readable);
         }
-        QCOMPARE(restore->geometry().top(), menu->geometry().top());
-        QVERIFY(restore->geometry().left() > menu->geometry().right());
-        QCOMPARE(restore->height(), fugue::skin::kStatusRestoreRow);
-        QCOMPARE(chat->geometry().top(), std::max(restore->geometry().bottom(), menu->geometry().bottom()) + 1);
+        const QString shots = qEnvironmentVariable("FUGUE_SHOT_DIR");
+        if (!shots.isEmpty()) QVERIFY(w.grab().save(QDir(shots).filePath("status-browser-expanded.png")));
+        QVERIFY(menu->height() >= 44);
+        collapse->click();
+        QVERIFY(w.statusCollapsedNow());
+        QVERIFY(status->isVisible());
+        QVERIFY(!collapse->isVisible());
+        QCOMPARE(status->text(), QString("Status"));
+        QCOMPARE(status->geometry().top(), menu->geometry().top());
+        QCOMPARE(chat->geometry().top(), std::max(status->geometry().bottom(), menu->geometry().bottom()) + 1);
         if (!shots.isEmpty()) QVERIFY(w.grab().save(QDir(shots).filePath("status-browser-collapsed.png")));
 
-        QTest::mouseClick(restore, Qt::LeftButton, {}, restore->rect().center());
-        QVERIFY(!restore->isVisible());
+        status->click();
+        QVERIFY(!w.statusCollapsedNow());
+        QVERIFY(collapse->isVisible());
         QCOMPARE(chat->geometry().top(), expandedTop);
         if (!shots.isEmpty()) QVERIFY(w.grab().save(QDir(shots).filePath("status-browser-expanded.png")));
 
-        w.toggleStatusPane();
-        QVERIFY(restore->isVisible());
+        collapse->click();
+        QVERIFY(w.statusCollapsedNow());
         const QByteArray compactOverride = qgetenv("FUGUE_COMPACT");
         qputenv("FUGUE_COMPACT", "0");
         compact::setSetting(compact::Setting::Off);
         w.refreshCompact();
         w.syncFromLive();
-        QVERIFY(!restore->isVisible());
+        QVERIFY(!status->isVisible());
         QTRY_COMPARE_WITH_TIMEOUT(chat->geometry().top(), expandedTop, 3000);
+        QTRY_VERIFY_WITH_TIMEOUT(eval(stats, "getComputedStyle(document.getElementById('menu')).display!=='none'").toBool(), 3000);
+        QVERIFY(!eval(stats, "!!document.getElementById('fugue-compact-tabs')").toBool());
         if (compactOverride.isNull()) qunsetenv("FUGUE_COMPACT");
         else qputenv("FUGUE_COMPACT", compactOverride);
         compact::init(QString());
@@ -1242,9 +1280,10 @@ window "chatpane"
         auto* popup = w.findChild<QWidget*>("compactPopup");
         QVERIFY(popup);
         auto* list = popup->findChild<QListWidget*>();
-        QCOMPARE(list->count(), 5);  // the four buttons and icon-only one; the page owns status controls
+        QCOMPARE(list->count(), 6);  // the four buttons, icon-only one, and status toggle
         QCOMPARE(list->item(2)->text(), QString("Forum"));
         QCOMPARE(list->item(4)->text(), QString("Discord"));  // a dot-command: named after the button's own id
+        QCOMPARE(list->item(5)->text(), QString("Hide status"));
         QTest::mouseClick(list->viewport(), Qt::LeftButton, {}, list->visualItemRect(list->item(2)).center());
         QCOMPARE(commands.count(), 1);
         QCOMPARE(commands.first().first().toString(), QString("forum"));  // the button's own command ran
@@ -1254,30 +1293,34 @@ window "chatpane"
         QCOMPARE(split, std::string("50"));
         QVERIFY(w.statusToggleAvailable());
         QVERIFY(!w.statusShowButton() || !w.statusShowButton()->isVisible());
-        // The status pane's own control collapses it; the native Menu does not duplicate that entry.
+        // The Menu action controls status when there is no statbrowser to own the native selector.
         QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);  // the first popup is gone
-        auto* infoPanel = w.findChild<StatPanelWidget*>();
-        QVERIFY(infoPanel && infoPanel->statusToggleButton()->isVisibleTo(&w));
-        infoPanel->statusToggleButton()->click();
+        menu->click();
+        popup = w.findChild<QWidget*>("compactPopup");
+        QVERIFY(popup);
+        list = popup->findChild<QListWidget*>();
+        list->scrollToItem(list->item(5));
+        QTest::mouseClick(list->viewport(), Qt::LeftButton, {}, list->visualItemRect(list->item(5)).center());
         QVERIFY(w.live()->winget("main.split", "splitter", split));
         QCOMPARE(split, std::string("0"));  // the status pane is the first side
         QVERIFY(compact::statusCollapsed());
         QVERIFY(w.statusCollapsedNow());
         QVERIFY(w.statusShowButton() && w.statusShowButton()->isVisible());  // the way back
-        // The restore button shares the top row; the native Menu has no duplicate Show status item.
+        // The Menu retains its matching restore action for this INFO-only layout.
         QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
         menu->click();
         popup = w.findChild<QWidget*>("compactPopup");
         list = popup->findChild<QListWidget*>();
-        QCOMPARE(list->count(), 5);
-        popup->close();
-        w.statusShowButton()->click();
+        QCOMPARE(list->item(5)->text(), QString("Show status"));
+        list->scrollToItem(list->item(5));
+        QTest::mouseClick(list->viewport(), Qt::LeftButton, {}, list->visualItemRect(list->item(5)).center());
         QVERIFY(w.live()->winget("main.split", "splitter", split));
         QCOMPARE(split, std::string("50"));
         QVERIFY(!compact::statusCollapsed());
         QVERIFY(!w.statusShowButton()->isVisible());
         // the toggle beside the tab dropdown of the native panel
-        QVERIFY(infoPanel->statusToggleButton()->isVisibleTo(&w));
+        auto* infoPanel = w.findChild<StatPanelWidget*>();
+        QVERIFY(infoPanel && infoPanel->statusToggleButton()->isVisibleTo(&w));
         infoPanel->statusToggleButton()->click();
         QVERIFY(w.live()->winget("main.split", "splitter", split));
         QCOMPARE(split, std::string("0"));

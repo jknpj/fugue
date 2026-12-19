@@ -264,8 +264,13 @@ private:
     void applyCompactToPages();
     skin::Splitter statusSplit_;
     std::string statusPath_;
+    std::string statusBrowserKey_;
+    std::string nativeStatusOwnerKey_;
+    bool nativeStatusToolbar_ = false;
+    QString statusTabLabel_;
     bool statusFirst_ = true, statusKnown_ = false, statusApplied_ = false, statusPending_ = false;
-    QPushButton* statusShow_ = nullptr;  // the small button that brings a collapsed status pane back
+    QPushButton* statusShow_ = nullptr;  // status selector while shown; restore button while collapsed
+    QPushButton* statusHide_ = nullptr;  // separate compact collapse control while the selector is available
     void placeStatusShowButton();
     void applyStatusOfferToPages();
     bool statusOfferedToPages_ = false;
