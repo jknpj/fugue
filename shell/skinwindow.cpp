@@ -250,13 +250,6 @@ SkinWindow::SkinWindow(QWidget* parent) : QWidget(parent), live_(std::make_share
     connect(host_, &BrowseHost::byondLink, this, &SkinWindow::byondLink);
     connect(host_, &BrowseHost::compactCommand, this, [this](const QString& op) {
         if (op == QLatin1String("toggle-status")) toggleStatusPane();
-        else if (op.startsWith(QLatin1String("status-label:"))) {
-            statusTabLabel_ = op.mid(QStringLiteral("status-label:").size());
-            if (statusShow_ && nativeStatusToolbar_ && !statusApplied_) {
-                const int textWidth = std::max(0, statusShow_->width() - 28);
-                statusShow_->setText(statusShow_->fontMetrics().elidedText(statusTabLabel_, Qt::ElideRight, textWidth));
-            }
-        }
         else if (op == QLatin1String("panel-collapsed")) compact::setPageStatCollapsed(true);  // the tgui panel page's own stat part
         else if (op == QLatin1String("panel-shown")) compact::setPageStatCollapsed(false);
         else if (op == QLatin1String("list-open")) compact::setPageListOpen(true);
@@ -264,6 +257,17 @@ SkinWindow::SkinWindow(QWidget* parent) : QWidget(parent), live_(std::make_share
         else if (op.startsWith(QLatin1String("diag ")) && compactActive())  // classes only: what compact mode matched
             compactdiag::set(op.mid(5));                                  // Logs -> Copy shows it as its own section
     });
+    connect(host_, &BrowseHost::compactStatusLabel, this,
+            [this](BrowserPane* source, quint64 document, const QString& label) {
+                if (!source || source->document() != document || nativeStatusOwnerKey_.empty()) return;
+                const auto owner = widgets_.find(nativeStatusOwnerKey_);
+                if (owner == widgets_.end() || owner->second != source) return;
+                statusTabLabel_ = label;
+                if (statusShow_ && nativeStatusToolbar_ && !statusApplied_) {
+                    const int textWidth = std::max(0, statusShow_->width() - 28);
+                    statusShow_->setText(statusShow_->fontMetrics().elidedText(statusTabLabel_, Qt::ElideRight, textWidth));
+                }
+            });
     connect(host_, &BrowseHost::worldLink, this, &SkinWindow::worldLink);
     connect(host_, &BrowseHost::pageSource, this, &SkinWindow::pageSource);
     // A page's winset command=... runs as if typed; pageCommand (emitted first, same thread) tells the app it was a page's.

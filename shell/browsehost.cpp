@@ -1353,7 +1353,15 @@ QString BrowseHost::handleCall(BrowserPane* from, const model::ByondUrl& u) {
         if (from) from->markReady();
         return {};
     } else if (u.path == "__fugue_compact") {
-        emit compactCommand(QString::fromStdString(u.get("op")));  // never reaches the world
+        const QString op = QString::fromStdString(u.get("op"));
+        const QString labelPrefix = QStringLiteral("status-label:");
+        if (op.startsWith(labelPrefix)) {
+            // `from` is the pane selected by the bridge's private pane token (XHR) or by the
+            // intercepted byond:// navigation (URL fallback). Never trust a page-supplied owner id.
+            if (from) emit compactStatusLabel(from, from->document(), op.mid(labelPrefix.size()));
+        } else {
+            emit compactCommand(op);  // existing compact commands never reach the world
+        }
         return {};
     } else if (u.path == "winget") {
         QString cb = QString::fromStdString(u.get("callback"));

@@ -1078,18 +1078,30 @@ window "chatpane"
         QVERIFY(chat);
         QSignalSpy statsLoaded(stats, &QWebEngineView::loadFinished);
         QSignalSpy chatLoaded(chat, &QWebEngineView::loadFinished);
-        stats->showHtml("<!doctype html><html><body style='margin:0;background:#262626;color:white'>"
-                        "<div id='menu'><div class='button'><a class='active'>Status</a></div>"
-                        "<div class='button'><a>Faction</a></div><div class='button'><a>Admin</a></div></div>"
-                        "<div id='statcontent'>Synthetic status rows</div>"
-                        "<script>window.picked='';document.querySelectorAll('#menu .button').forEach(function(b){"
-                        "b.addEventListener('click',function(){var a=b.querySelector('a');window.picked=a.textContent;"
-                        "document.querySelectorAll('#menu a').forEach(function(x){x.className=x===a?'active':''})})})</script>"
-                        "</body></html>");
-        chat->showHtml("<html><body style='margin:0;background:#111;color:white'>Synthetic chat surface</body></html>");
+        QSignalSpy chatByond(chat, &BrowserPane::byondLink);
+        w.showBrowse("statpane.info", "window=statpane.info",
+                     "<!doctype html><html><body style='margin:0;background:#262626;color:white'>"
+                     "<div id='menu'><div class='button'><a class='active'>Status</a></div>"
+                     "<div class='button'><a>Faction</a></div><div class='button'><a>Admin</a></div></div>"
+                     "<div id='statcontent'>Synthetic status rows</div>"
+                     "<script>window.picked='';document.querySelectorAll('#menu .button').forEach(function(b){"
+                     "b.addEventListener('click',function(){var a=b.querySelector('a');window.picked=a.textContent;"
+                     "document.querySelectorAll('#menu a').forEach(function(x){x.className=x===a?'active':''})})})</script>"
+                     "</body></html>");
+        w.showBrowse("chatpane.output", "window=chatpane.output",
+                     "<html><body style='margin:0;background:#111;color:white'>Synthetic chat surface</body></html>");
         QTRY_VERIFY_WITH_TIMEOUT(!statsLoaded.isEmpty(), 5000);
         QTRY_VERIFY_WITH_TIMEOUT(!chatLoaded.isEmpty(), 5000);
-        eval(stats, "window.cef_to_byond=function(url){location.href=url}");
+        const QString bridgeTap =
+            "window.__fugueBridgeBodies=[];window.__fugueBridgeResponses=0;"
+            "XMLHttpRequest.prototype.__fugueOldOpen=XMLHttpRequest.prototype.open;"
+            "XMLHttpRequest.prototype.open=function(m,u){this.__fugueBridge=String(u).indexOf('/__bridge')>=0;"
+            "return XMLHttpRequest.prototype.__fugueOldOpen.apply(this,arguments)};"
+            "XMLHttpRequest.prototype.__fugueOldSend=XMLHttpRequest.prototype.send;"
+            "XMLHttpRequest.prototype.send=function(body){if(this.__fugueBridge){"
+            "window.__fugueBridgeBodies.push(String(body));this.addEventListener('load',function(){window.__fugueBridgeResponses++})}"
+            "return XMLHttpRequest.prototype.__fugueOldSend.apply(this,arguments)}";
+        eval(stats, bridgeTap);
         eval(stats, statTabsCompactScript(true, true, false));
         QTRY_VERIFY_WITH_TIMEOUT(eval(stats, "!!window.__fugueCompactTabsState&&window.__fugueCompactTabsState().installed").toBool(), 5000);
         w.resize(401, 300);
@@ -1109,6 +1121,8 @@ window "chatpane"
         QCOMPARE(stats->geometry().top(), std::max(collapse->geometry().bottom(), status->geometry().bottom()) + 1);
         QVERIFY(eval(stats, "window.__fugueCompactTabsState().nativeOwnerWanted").toBool());
         QVERIFY(eval(stats, "window.__fugueCompactTabsState().nativeOwner").toBool());
+        QTRY_VERIFY_WITH_TIMEOUT(eval(stats, "window.__fugueBridgeBodies.some(function(u){return u.indexOf('status-label:Status')>=0})").toBool(), 3000);
+        QTRY_VERIFY_WITH_TIMEOUT(eval(stats, "window.__fugueBridgeResponses>0").toBool(), 3000);
         QTRY_COMPARE_WITH_TIMEOUT(status->text(), QString("Status"), 3000);
         QTRY_VERIFY_WITH_TIMEOUT(eval(stats, "getComputedStyle(document.getElementById('fugue-compact-tabs')).display==='none'").toBool(), 3000);
         QVERIFY(chat->geometry().top() >= std::max(collapse->geometry().bottom(), status->geometry().bottom()) + 1);
@@ -1120,7 +1134,32 @@ window "chatpane"
         QTRY_COMPARE_WITH_TIMEOUT(eval(stats, "window.picked").toString(), QString("Faction"), 3000);
         QTRY_COMPARE_WITH_TIMEOUT(eval(stats, "window.__fugueCompactTabsState().label").toString(), QString("Faction"), 3000);
         QVERIFY(eval(stats, "window.__fugueCompactTabsState().nativeOwner").toBool());
+        QTRY_VERIFY_WITH_TIMEOUT(eval(stats, "window.__fugueBridgeBodies.some(function(u){return u.indexOf('status-label:Faction')>=0})").toBool(), 3000);
         QTRY_COMPARE_WITH_TIMEOUT(status->text(), QString("Faction"), 3000);
+        eval(chat, "location.href='byond://__fugue_compact?op=status-label%3AIntruder'");
+        QTRY_COMPARE_WITH_TIMEOUT(chatByond.count(), 1, 3000);
+        QCOMPARE(status->text(), QString("Faction"));
+        const quint64 liveDocument = stats->document();
+        QVERIFY(liveDocument > 0);
+        const int loadsBeforeReload = statsLoaded.count();
+        stats->openFile("statpane.info.html");
+        QTRY_VERIFY_WITH_TIMEOUT(stats->document() > liveDocument, 3000);
+        QTRY_VERIFY_WITH_TIMEOUT(statsLoaded.count() > loadsBeforeReload, 5000);
+        eval(stats, bridgeTap);
+        eval(stats, statTabsCompactScript(true, true, false));
+        w.resize(402, 300);
+        w.syncFromLive();
+        QTRY_VERIFY_WITH_TIMEOUT(eval(stats, "window.__fugueCompactTabsState().nativeOwner").toBool(), 3000);
+        QTRY_COMPARE_WITH_TIMEOUT(status->text(), QString("Status"), 3000);
+        const int bridgeResponsesBeforeStale = eval(stats, "window.__fugueBridgeResponses").toInt();
+        eval(stats, QStringLiteral("cef_to_byond('byond://__fugue_compact?op=status-label%3AStale%20reload&__fugueDocument=") +
+                            QString::number(liveDocument) + QStringLiteral("')"));
+        const QString staleRequestCheck =
+            QStringLiteral("window.__fugueBridgeBodies.some(function(u){return u.indexOf('status-label%3AStale%20reload')>=0&&u.indexOf('__fugueDocument=") +
+            QString::number(liveDocument) + QStringLiteral("')>=0})");
+        QTRY_VERIFY_WITH_TIMEOUT(eval(stats, staleRequestCheck).toBool(), 3000);
+        QTRY_VERIFY_WITH_TIMEOUT(eval(stats, QString("window.__fugueBridgeResponses>%1").arg(bridgeResponsesBeforeStale)).toBool(), 3000);
+        QCOMPARE(status->text(), QString("Status"));
         QVERIFY(eval(stats, "getComputedStyle(document.getElementById('fugue-compact-tabs')).display==='none'").toBool());
         const int latinFont = QFontDatabase::addApplicationFont(QStringLiteral("C:/Windows/Fonts/arial.ttf"));
         if (latinFont >= 0) {
