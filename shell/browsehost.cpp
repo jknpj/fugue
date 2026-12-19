@@ -1352,6 +1352,9 @@ QString BrowseHost::handleCall(BrowserPane* from, const model::ByondUrl& u) {
     if (u.path == "__ready") {
         if (from) from->markReady();
         return {};
+    } else if (u.path == "__fugue_compact") {
+        emit compactCommand(QString::fromStdString(u.get("op")));  // never reaches the world
+        return {};
     } else if (u.path == "winget") {
         QString cb = QString::fromStdString(u.get("callback"));
         if (cb.isEmpty()) {
