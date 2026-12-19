@@ -191,6 +191,15 @@ struct StatusSplit {
     bool found = false;
 };
 
+// Compact mode keeps the collapsed-pane restore target in a row before the native chat surface.
+// Work in skin coordinates and never return a negative height.
+constexpr int kStatusRestoreRow = 44;
+inline Rect reserveStatusRestoreRow(Rect chat, int row = kStatusRestoreRow) {
+    const int used = std::clamp(row, 0, std::max(0, chat.dy()));
+    chat.y0 += used;
+    return chat;
+}
+
 inline bool nameHas(const std::string& name, std::initializer_list<const char*> words) {
     std::string low;
     for (char c : name) low += char(std::tolower(static_cast<unsigned char>(c)));

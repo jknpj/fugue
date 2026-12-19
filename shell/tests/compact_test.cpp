@@ -260,6 +260,15 @@ private slots:
         QCOMPARE(found.path, std::string("rpane.split"));
         QVERIFY(found.firstIsStatus);
         QCOMPARE(fugue::skin::collapsedPct(found), 0.0);
+        const std::vector<fugue::skin::PaneControl> browserPair{
+            {Rect{400, 0, 800, 200}, "BROWSER", "status-window", ""},
+            {Rect{400, 204, 800, 600}, "BROWSER", "chat-window", ""}};
+        found = fugue::skin::statusSplitter({sp}, browserPair);
+        QVERIFY(found.found);
+        const Rect chat = fugue::skin::reserveStatusRestoreRow(Rect{400, 0, 800, 600});
+        QCOMPARE(chat, (Rect{400, fugue::skin::kStatusRestoreRow, 800, 600}));
+        QCOMPARE(fugue::skin::reserveStatusRestoreRow(Rect{400, 0, 800, 30}), (Rect{400, 30, 800, 30}));
+        QCOMPARE(fugue::skin::reserveStatusRestoreRow(Rect{400, 0, 800, 600}, 0), (Rect{400, 0, 800, 600}));
         // vg: the INFO control below the chat, side by side as a vertical bar.
         sp.vert = true;
         sp.rect = Rect{500, 0, 504, 600};
@@ -367,6 +376,8 @@ window.removeTab=function(name){ var e=document.getElementById(name); if(e) menu
         QVERIFY(!statTabsCompactScript(true).isEmpty());  // on offer: FUGUE_COMPACT is set
         eval(pane, statTabsCompactScript(true));
         QTRY_VERIFY_WITH_TIMEOUT(eval(pane, "!!document.getElementById('fugue-compact-tabs')").toBool(), 8000);
+        QCOMPARE(eval(pane, "Math.round(document.getElementById('fugue-compact-tabs').getBoundingClientRect().height)").toInt(),
+                 fugue::skin::kStatusRestoreRow);
         QCOMPARE(eval(pane, "getComputedStyle(document.getElementById('menu')).display").toString(), QString("none"));
         QVERIFY(eval(pane, "document.querySelector('#fugue-compact-tabs button').textContent").toString().startsWith("Status"));
         // open the list: one row per tab, the current one highlighted; pick "MC" through the page's own handler
@@ -654,6 +665,8 @@ function mk(n){ var b=document.createElement('div'); b.className='Button Button-
         QTRY_VERIFY_WITH_TIMEOUT(eval(pane, "!!document.getElementById('fugue-compact-tabs')").toBool(), 8000);
         // one row, about 46 px, the two dropdowns side by side and not overlapping
         QCOMPARE(eval(pane, "Math.round(document.getElementById('fugue-compact-tabs').getBoundingClientRect().height)").toInt(), 46);
+        QCOMPARE(eval(pane, "getComputedStyle(document.getElementById('fugue-compact-tabs')).padding").toString(),
+                 QString("1px"));  // NSV/Bee's shared tgui row keeps its existing inset
         const int leftRight = eval(pane, "Math.round(document.querySelector('#fugue-compact-tabs button').getBoundingClientRect().right)").toInt();
         const int chatLeft = eval(pane, "Math.round(document.getElementById('fugue-compact-chat-tabs').getBoundingClientRect().left)").toInt();
         QVERIFY(chatLeft >= leftRight);
@@ -1037,6 +1050,65 @@ window "chatpane"
         w.resize(520, 260);
         w.syncFromLive();
         QCOMPARE(w.statusShowButton()->geometry().right(), 519);
+        compact::init(QString());
+        compact::setServer(QString());
+    }
+    void collapsedStatusRestoreRowDoesNotCoverHorizontalBrowserChat() {
+        QTemporaryDir dir;
+        compact::init(dir.filePath("settings.ini"));
+        compact::setServer("browser_6000");
+        SkinWindow w;
+        w.resize(400, 300);
+        w.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&w));
+        std::string dmf = windowSkin();
+        auto replace = [&](const std::string& from, const std::string& to) {
+            const size_t at = dmf.find(from);
+            QVERIFY(at != std::string::npos);
+            dmf.replace(at, from.size(), to);
+        };
+        replace("type = INFO", "type = BROWSER");
+        replace("type = OUTPUT", "type = BROWSER");
+        QVERIFY(w.loadSkin(dmf).isEmpty());
+        w.syncFromLive();
+        auto* stats = qobject_cast<BrowserPane*>(w.controlWidget("statpane.info"));
+        auto* chat = qobject_cast<BrowserPane*>(w.controlWidget("chatpane.output"));
+        QVERIFY(stats);
+        QVERIFY(chat);
+        QSignalSpy statsLoaded(stats, &QWebEngineView::loadFinished);
+        QSignalSpy chatLoaded(chat, &QWebEngineView::loadFinished);
+        stats->showHtml("<html><body style='margin:0;background:#262626;color:white'>Status / Ghost / verbs</body></html>");
+        chat->showHtml("<html><body style='margin:0;background:#111;color:white'>Synthetic chat surface</body></html>");
+        QTRY_VERIFY_WITH_TIMEOUT(!statsLoaded.isEmpty(), 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(!chatLoaded.isEmpty(), 5000);
+
+        const int expandedTop = chat->geometry().top();
+        QVERIFY(expandedTop > 0);
+        const QString shots = qEnvironmentVariable("FUGUE_SHOT_DIR");
+        if (!shots.isEmpty()) QVERIFY(w.grab().save(QDir(shots).filePath("status-browser-expanded.png")));
+        w.toggleStatusPane();
+        auto* restore = w.statusShowButton();
+        QVERIFY(restore && restore->isVisible());
+        QCOMPARE(restore->height(), fugue::skin::kStatusRestoreRow);
+        QVERIFY(restore->geometry().top() + restore->height() <= chat->geometry().top());
+        QVERIFY(chat->geometry().top() >= fugue::skin::kStatusRestoreRow);
+        if (!shots.isEmpty()) QVERIFY(w.grab().save(QDir(shots).filePath("status-browser-collapsed.png")));
+
+        QTest::mouseClick(restore, Qt::LeftButton, {}, restore->rect().center());
+        QVERIFY(!restore->isVisible());
+        QVERIFY(chat->geometry().top() > fugue::skin::kStatusRestoreRow);
+
+        w.toggleStatusPane();
+        QVERIFY(restore->isVisible());
+        const QByteArray compactOverride = qgetenv("FUGUE_COMPACT");
+        qputenv("FUGUE_COMPACT", "0");
+        compact::setSetting(compact::Setting::Off);
+        w.refreshCompact();
+        w.syncFromLive();
+        QVERIFY(!restore->isVisible());
+        QTRY_COMPARE_WITH_TIMEOUT(chat->geometry().top(), expandedTop, 3000);
+        if (compactOverride.isNull()) qunsetenv("FUGUE_COMPACT");
+        else qputenv("FUGUE_COMPACT", compactOverride);
         compact::init(QString());
         compact::setServer(QString());
     }

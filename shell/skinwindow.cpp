@@ -905,17 +905,15 @@ void SkinWindow::apply(const skin::SkinSnapshot& s) {
         int top = parent == this ? menuBarHeight() : 0;
         const auto& geometry = c.type == "BUTTON" ? c.full : c.rect;
         QRect next(geometry.x0, geometry.y0 + top, geometry.dx(), geometry.dy());
-#ifdef Q_OS_ANDROID
-        // Keep the collapsed status pane's restore affordance out of the chat WebView.
-        // The divider has collapsed the status side to zero, so reserve a compact row
-        // at the leading edge of the chat pane while it is collapsed.
+        // Compact mode keeps the collapsed status pane's restore affordance out of the
+        // native chat surface by reserving a row at that surface's leading edge.
         if (compact_ && statusApplied_ && !statusSplit_.vert &&
             skin::nameHas(c.name, {"chat", "output"}) && c.type == "BROWSER") {
-            const int reserve = 46;
-            next.setY(next.y() + reserve);
-            next.setHeight(std::max(0, next.height() - reserve));
+            const skin::Rect chat = skin::reserveStatusRestoreRow(
+                {next.x(), next.y(), next.x() + next.width(), next.y() + next.height()});
+            next.setY(chat.y0);
+            next.setHeight(chat.dy());
         }
-#endif
         w->setGeometry(next);
         if (c.type == "BUTTON") {
             // Widgets are flattened under SkinWindow rather than native pane parents.
@@ -1591,7 +1589,7 @@ void SkinWindow::placeStatusShowButton() {
         statusShow_->setAccessibleName(QStringLiteral("Show status"));
         connect(statusShow_, &QPushButton::clicked, this, &SkinWindow::toggleStatusPane);
     }
-    // The pane has no size; Android reserves a row before the chat rather than covering its WebView.
+    // The pane has no size; compact mode reserves a row before horizontal native chat surfaces.
     const bool vert = statusSplit_.vert;
     compactIcon::Glyph arrow;  // drawn: points the way the pane opens
     if (vert)
@@ -1602,18 +1600,11 @@ void SkinWindow::placeStatusShowButton() {
     statusShow_->setIconSize(QSize(statusShow_->fontMetrics().height(), statusShow_->fontMetrics().height()));
     statusShow_->setText(QStringLiteral("Status"));
     statusShow_->setToolTip(QStringLiteral("Show status"));
-    const int h = 44;
+    const int h = skin::kStatusRestoreRow;
     const skin::Rect& box = statusSplit_.box;
     int w = 112, x = box.x0, y = box.y0 + menuBarHeight();
-#ifdef Q_OS_ANDROID
     if (!vert) w = std::max(0, box.dx());
     else if (!statusFirst_) x = box.x1 - w;
-#else
-    if (!statusFirst_) {
-        if (vert) x = box.x1 - w;
-        else y = box.y1 + menuBarHeight() - h;
-    }
-#endif
     statusShow_->setGeometry(x, y, w, h);
     statusShow_->show();
     statusShow_->raise();

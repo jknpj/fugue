@@ -123,7 +123,8 @@ function detect() {
 function buildBar() {
   var b = document.createElement('div');
   b.id = 'fugue-compact-tabs';
-  b.style.cssText = 'position:static;z-index:2147483000;display:flex;box-sizing:border-box;padding:1px;gap:4px;';
+  b.style.cssText = 'position:static;z-index:2147483000;display:flex;box-sizing:border-box;padding:' +
+    (panelMode ? '1px' : '0') + ';gap:4px;';
   var btn = document.createElement('button');
   btn.type = 'button';
   btn.style.cssText = 'display:block;flex:1 1 0;min-width:0;min-height:44px;box-sizing:border-box;margin:0;padding:6px 10px;text-align:left;font:inherit;font-size:15px;border:1px solid;border-radius:6px;';
