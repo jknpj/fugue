@@ -423,14 +423,14 @@ QSize SkinWindow::designSize() const {
 }
 
 QString SkinWindow::loadSkin(const std::string& dmf) {
-    mapAutoFit_.reconnect();
+    std::string err = live_->load(dmf);
+    mapAutoFit_.skinLoadResult(err.empty());
+    if (!err.empty()) return QString::fromStdString(err);
     mapAutoFitPath_.clear();
     ++mapAutoFitEpoch_;
     ++mapAutoFitToken_;
     mapAutoFitQueued_ = false;
     mapAutoFitCacheValid_ = false;
-    std::string err = live_->load(dmf);
-    if (!err.empty()) return QString::fromStdString(err);
     // Size the client from the window (or the design size before the first resize), then build from one snapshot.
     skin::SkinSnapshot s = live_->snapshot();
     int w = width() > 1 ? width() : 0, h = height() > 1 ? height() : 0;

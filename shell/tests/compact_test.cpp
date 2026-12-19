@@ -334,14 +334,16 @@ private slots:
         QVERIFY(!mapFitSplitterPercent(found, 1.0, 0).has_value());
     }
 
-    void mapAutoFitManualOverrideIsConnectionScoped() {
+    void failedSkinLoadPreservesManualOverrideUntilSuccessfulLoad() {
         fugue::skin::MapAutoFitState state;
         QVERIFY(state.enabled(true));
         QVERIFY(!state.enabled(false));
         state.userDragged();
         QVERIFY(!state.enabled(true));
         QVERIFY(!state.enabled(false));
-        state.reconnect();
+        state.skinLoadResult(false);  // failed reload keeps the existing connection's override
+        QVERIFY(!state.enabled(true));
+        state.skinLoadResult(true);
         QVERIFY(state.enabled(true));
     }
 

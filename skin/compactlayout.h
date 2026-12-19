@@ -207,6 +207,9 @@ struct MapChatSplit {
 struct MapAutoFitState {
     bool manuallyAdjusted = false;
     void reconnect() { manuallyAdjusted = false; }
+    void skinLoadResult(bool succeeded) {
+        if (succeeded) reconnect();
+    }
     void userDragged() { manuallyAdjusted = true; }
     bool enabled(bool compact) const { return compact && !manuallyAdjusted; }
 };
