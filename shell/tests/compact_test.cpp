@@ -1262,6 +1262,13 @@ window "chatpane"
         QVERIFY(text);
         QVERIFY(infoMode);
         QVERIFY(menu);
+        int nativeRowHeight = 0;
+        for (const fugue::skin::Control& control : w.live()->snapshot().tree.controls)
+            if (control.window == "rpane" && control.type == "BUTTON" &&
+                (control.name == "textb" || control.name == "infob"))
+                nativeRowHeight = std::max(nativeRowHeight, control.full.dy());
+        QVERIFY(nativeRowHeight > 0);
+        QVERIFY(nativeRowHeight < 32);
         auto* scene = new QLabel(&w);
         scene->setGeometry(0, 0, w.width() / 2, w.height());
         scene->setAlignment(Qt::AlignCenter);
@@ -1310,11 +1317,11 @@ window "chatpane"
         QCOMPARE(info->layout()->itemAt(1)->geometry().height(), 0);
         QCOMPARE(statusTop.y(), menuTop.y());
         QCOMPARE(collapse->mapTo(&w, QPoint(0, 0)).y(), menuTop.y());
-        QCOMPARE(text->height(), fugue::skin::kStatusRestoreRow);
-        QCOMPARE(infoMode->height(), fugue::skin::kStatusRestoreRow);
-        QCOMPARE(menu->height(), fugue::skin::kStatusRestoreRow);
-        QCOMPARE(status->height(), fugue::skin::kStatusRestoreRow);
-        QCOMPARE(collapse->height(), fugue::skin::kStatusRestoreRow);
+        QCOMPARE(text->height(), nativeRowHeight);
+        QCOMPARE(infoMode->height(), nativeRowHeight);
+        QCOMPARE(menu->height(), nativeRowHeight);
+        QCOMPARE(status->height(), nativeRowHeight);
+        QCOMPARE(collapse->height(), nativeRowHeight);
         QVERIFY(w.statusBarHeight() == 0);
         const QRect row = menu->geometry().united(status->geometry()).united(collapse->geometry())
                               .united(text->geometry()).united(infoMode->geometry());
@@ -1344,10 +1351,21 @@ window "chatpane"
         QVERIFY(!info->isVisible());
         QVERIFY(info->tabButton()->isHidden());
         QVERIFY(info->toolbarHosted());
+        QCOMPARE(text->height(), nativeRowHeight);
+        QCOMPARE(infoMode->height(), nativeRowHeight);
+        QCOMPARE(menu->height(), nativeRowHeight);
+        QCOMPARE(status->height(), nativeRowHeight);
         info->layout()->activate();
         QCOMPARE(info->layout()->itemAt(1)->geometry().height(), 0);
         const int collapsedRowBottom = status->geometry().bottom() + 1;
-        QVERIFY(chat->geometry().top() >= collapsedRowBottom);
+        QCOMPARE(chat->geometry().top(), collapsedRowBottom);
+        w.resize(900, 400);
+        w.syncFromLive();
+        QCOMPARE(text->height(), nativeRowHeight);
+        QCOMPARE(infoMode->height(), nativeRowHeight);
+        QCOMPARE(menu->height(), nativeRowHeight);
+        QCOMPARE(status->height(), nativeRowHeight);
+        QCOMPARE(chat->geometry().top(), status->geometry().bottom() + 1);
         QVERIFY(!chat->geometry().intersects(QRect(status->geometry().topLeft(), status->geometry().size())));
         if (!shots.isEmpty()) QVERIFY(w.grab().save(QDir(shots).filePath("vg-dmf-row-collapsed.png")));
         status->click();

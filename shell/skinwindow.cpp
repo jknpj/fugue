@@ -953,12 +953,14 @@ void SkinWindow::apply(const skin::SkinSnapshot& s) {
                     break;
                 }
             }
-            const bool sharedTopRow = topMenu && !statusBrowserKey_.empty() &&
+            const bool sharedTopRow = topMenu && (!statusInfoKey_.empty() || !statusBrowserKey_.empty()) &&
                 statusSplit_.box.x1 >= topMenu->geometry().right() + 1 + 173;
             if (sharedTopRow) {
-                const int rowBottom = topMenu->geometry().bottom() + 1;
-                next.setY(std::max(next.y(), rowBottom));
-                next.setHeight(std::max(0, next.height() - (next.y() - geometry.y0 - top)));
+                const int rowHeight = nativeToolbarRowHeight_ > 0 ? nativeToolbarRowHeight_ : topMenu->height();
+                const int rowBottom = topMenu->geometry().y() + rowHeight;
+                const int shift = rowBottom - next.y();
+                next.setY(rowBottom);
+                next.setHeight(std::max(0, next.height() - shift));
             } else {
                 const skin::Rect chat = skin::reserveStatusRestoreRow(
                     {next.x(), next.y(), next.x() + next.width(), next.y() + next.height()});
@@ -1017,8 +1019,12 @@ void SkinWindow::apply(const skin::SkinSnapshot& s) {
             statusFirst_ = found.firstIsStatus;
             statusBrowserKey_.clear();
             statusInfoKey_.clear();
+            nativeToolbarRowHeight_ = 0;
             for (const skin::Splitter& sp : s.tree.splitters)
                 if (sp.path == found.path) statusSplit_ = sp;
+            const size_t splitDot = found.path.rfind('.');
+            const std::string toolbarWindow =
+                splitDot == std::string::npos ? std::string() : found.path.substr(0, splitDot);
             for (const skin::Control& c : s.tree.controls)
                 if (c.top.empty() && controlOnSplitSide(statusSplit_, statusFirst_, c.rect)) {
                     if (c.type == "INFO")
@@ -1026,6 +1032,10 @@ void SkinWindow::apply(const skin::SkinSnapshot& s) {
                     else if (c.type == "BROWSER" && skin::nameHas(c.name, {"stat", "info"}))
                         statusBrowserKey_ = c.window + "." + c.name;
                 }
+            for (const skin::Control& c : s.tree.controls)
+                if (c.type == "BUTTON" && c.window == toolbarWindow && c.top.empty() && c.visible && !c.offPane &&
+                    !c.full.empty() && c.full.y0 <= 4)
+                    nativeToolbarRowHeight_ = std::max(nativeToolbarRowHeight_, c.full.dy());
         } else if (statusKnown_ && !statusPath_.empty()) {
             // The pane is collapsed, so the control search finds nothing; the divider itself still has a box in the CURRENT
             // layout (rotation, resize), and the restore button is placed from that, never from the box last seen.
@@ -1036,6 +1046,7 @@ void SkinWindow::apply(const skin::SkinSnapshot& s) {
         statusKnown_ = false;
         statusBrowserKey_.clear();
         statusInfoKey_.clear();
+        nativeToolbarRowHeight_ = 0;
     }
     // Remembered across sessions: a status pane left collapsed comes back collapsed; leaving compact mode restores it.
     // The pane showing again while the split is collapsed means the player dragged the divider out: that is a restore.
@@ -1068,7 +1079,7 @@ void SkinWindow::apply(const skin::SkinSnapshot& s) {
             Qt::QueuedConnection);
     }
     placeStatusShowButton();
-    if (nativeStatusToolbar_ && !statusApplied_ && statusShow_) {
+    if (nativeStatusToolbar_ && statusShow_) {
         const int rowBottom = statusShow_->geometry().bottom() + 1;
         // Align the actual native top-row buttons (such as Text and Info in the
         // vg skin) with the compact Menu and Status controls.
@@ -1083,6 +1094,8 @@ void SkinWindow::apply(const skin::SkinSnapshot& s) {
                 break;
             }
         }
+        const int toolbarHeight = nativeToolbarRowHeight_ > 0 ? nativeToolbarRowHeight_
+                                                               : skin::kStatusRestoreRow;
         for (const skin::Control& c : s.tree.controls) {
             if (c.type != "BUTTON" || c.window != toolbarWindow || c.top.size() || !c.visible || c.offPane ||
                 c.rect.empty() || c.rect.y0 > 4 || folded_.count(c.window + "." + c.name))
@@ -1091,7 +1104,7 @@ void SkinWindow::apply(const skin::SkinSnapshot& s) {
             if (it == widgets_.end()) continue;
             QRect button = it->second->geometry();
             button.setY(toolbarY);
-            button.setHeight(skin::kStatusRestoreRow);
+            button.setHeight(toolbarHeight);
             it->second->setGeometry(button);
             it->second->clearMask();
         }
@@ -1122,12 +1135,10 @@ void SkinWindow::apply(const skin::SkinSnapshot& s) {
             const auto it = widgets_.find(controlKey);
             if (it == widgets_.end()) continue;
             QRect browser(c.rect.x0, c.rect.y0 + menuBarHeight(), c.rect.dx(), c.rect.dy());
-            if (browser.y() < rowBottom) {
-                const int shift = rowBottom - browser.y();
-                browser.setY(rowBottom);
-                browser.setHeight(std::max(0, browser.height() - shift));
-                it->second->setGeometry(browser);
-            }
+            const int shift = rowBottom - browser.y();
+            browser.setY(rowBottom);
+            browser.setHeight(std::max(0, browser.height() - shift));
+            it->second->setGeometry(browser);
         }
     }
     for (StatPanelWidget* sp : infos_) sp->setStatusToggleVisible(statusToggleAvailable());
@@ -1724,6 +1735,14 @@ void SkinWindow::placeStatusShowButton() {
     const bool sharedTopRow = !vert && topMenu && hasNativeStatusSelector &&
         box.x1 >= topMenu->geometry().right() + 1 + 173;
     nativeStatusToolbar_ = sharedTopRow;
+    const int toolbarHeight = sharedTopRow && nativeToolbarRowHeight_ > 0
+                                  ? nativeToolbarRowHeight_
+                                  : skin::kStatusRestoreRow;
+    if (sharedTopRow && topMenu) {
+        QRect menuGeometry = topMenu->geometry();
+        menuGeometry.setHeight(toolbarHeight);
+        topMenu->setGeometry(menuGeometry);
+    }
     // A native INFO control owns the selector without a page bridge. Browser stat panes
     // keep their document-scoped owner; tgui chat panels remain untouched.
     const std::string owner = sharedTopRow && statusInfoKey_.empty() ? statusBrowserKey_ : std::string();
@@ -1799,7 +1818,7 @@ void SkinWindow::placeStatusShowButton() {
         auto* panel = it == widgets_.end() ? nullptr : qobject_cast<StatPanelWidget*>(it->second);
         if (panel) statusShow_->setText(panel->tabButton()->text());
     }
-    statusShow_->setGeometry(x, y, w, skin::kStatusRestoreRow);
+    statusShow_->setGeometry(x, y, w, toolbarHeight);
     statusShow_->show();
     statusShow_->raise();
 
@@ -1815,7 +1834,7 @@ void SkinWindow::placeStatusShowButton() {
         connect(statusHide_, &QPushButton::clicked, this, &SkinWindow::toggleStatusPane);
     }
     if (sharedTopRow && !statusApplied_) {
-        statusHide_->setGeometry(x + w + 4, y, 44, skin::kStatusRestoreRow);
+        statusHide_->setGeometry(x + w + 4, y, 44, toolbarHeight);
         statusHide_->show();
         statusHide_->raise();
     } else {

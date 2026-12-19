@@ -277,6 +277,7 @@ private:
     std::string statusBrowserKey_;
     std::string statusInfoKey_;
     std::string nativeStatusOwnerKey_;
+    int nativeToolbarRowHeight_ = 0;  // sourced from the skin's native top-row controls
     bool nativeStatusToolbar_ = false;
     QString statusTabLabel_;
     bool statusFirst_ = true, statusKnown_ = false, statusApplied_ = false, statusPending_ = false;
