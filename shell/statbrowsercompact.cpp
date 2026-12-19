@@ -251,7 +251,7 @@ function openListFor(sources, active) {
   sources.forEach(function (tab) {
     var row = document.createElement('div');
     var isCur = tab === active;
-    row.textContent = norm(tab.textContent) || '+';
+    row.textContent = tabLabel(tab);
     row.style.cssText = 'box-sizing:border-box;min-height:48px;line-height:48px;padding:0 16px;font-size:17px;border-bottom:1px solid ' + fg + ';' + (isCur ? 'background:' + ac + ';color:' + acf + ';font-weight:bold;' : '');
     row.addEventListener('click', function (e) {
       e.stopPropagation();
@@ -289,6 +289,7 @@ function uninstall() {
     window.removeEventListener('scroll', syncBar, { capture: true });
     if (panelStyle && panelStyle.parentNode) panelStyle.parentNode.removeChild(panelStyle);
     panelStyle = null;
+    palette = null;  // the next install reads the colours again
     panelMode = false;
   }
   if (bar && bar.parentNode) bar.parentNode.removeChild(bar);
@@ -479,7 +480,26 @@ function chatTabs() {
   if (plus) out.push(plus);  // the "+" (new tab) is an entry too
   return out;
 }
-function chatTextOf(el) { return norm(el.textContent) || '+'; }
+// A tab's own name: the text nodes directly in it (the unread badge is a child element, not part of the name).
+function tabName(el) {
+  var s = '';
+  for (var i = 0; i < el.childNodes.length; i++)
+    if (el.childNodes[i].nodeType === 3) s += el.childNodes[i].nodeValue;
+  s = norm(s);
+  return s || norm(el.textContent);  // a tab whose label is nested (Button__content)
+}
+function tabUnread(el) {
+  for (var i = 0; i < el.children.length; i++) {
+    var t = norm(el.children[i].textContent);
+    if (/^\d+$/.test(t)) return t;  // the unread-count widget
+  }
+  return '';
+}
+function tabLabel(el) {
+  var n = tabName(el), u = tabUnread(el);
+  return (n || '+') + (u ? ' (' + u + ')' : '');
+}
+function chatTextOf(el) { return tabLabel(el); }
 function activeChat(tabs) {
   for (var i = 0; i < tabs.length; i++)
     if (/\b(selected|active|current)\b/i.test(cls(tabs[i])) || tabs[i].querySelector('.selected, .active')) return tabs[i];
