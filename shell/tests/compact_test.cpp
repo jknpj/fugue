@@ -210,6 +210,17 @@ window "outputwindow"
         size = 417x345
         anchor1 = 0,0
         anchor2 = 100,100
+window "floatingchat"
+    elem "floatingchat"
+        type = MAIN
+        pos = 900,900
+        size = 240x180
+        title = "Floating chat fixture"
+        is-visible = true
+    elem "chatoutput"
+        type = BROWSER
+        pos = 15,35
+        size = 200x100
 menu "menu"
     elem "client_menu"
         name = "&Client"
@@ -1288,6 +1299,7 @@ window "chatpane"
 
         auto* info = qobject_cast<StatPanelWidget*>(w.controlWidget("infowindow.info"));
         auto* chat = qobject_cast<BrowserPane*>(w.controlWidget("outputwindow.browseroutput"));
+        auto* floatingChat = qobject_cast<BrowserPane*>(w.controlWidget("floatingchat.chatoutput"));
         auto* text = qobject_cast<QPushButton*>(w.controlWidget("rpane.textb"));
         auto* infoMode = qobject_cast<QPushButton*>(w.controlWidget("rpane.infob"));
         auto* menu = qobject_cast<QPushButton*>(w.compactMenuButton("rpane.wikib"));
@@ -1298,6 +1310,7 @@ window "chatpane"
         auto* hotkey = qobject_cast<QPushButton*>(w.controlWidget("main.hotkey_toggle"));
         QVERIFY(info);
         QVERIFY(chat);
+        QVERIFY(floatingChat);
         QVERIFY(input && say && me && ooc && hotkey);
         QVERIFY(text);
         QVERIFY(infoMode);
@@ -1309,6 +1322,11 @@ window "chatpane"
                 nativeRowHeight = std::max(nativeRowHeight, control.full.dy());
         QVERIFY(nativeRowHeight > 0);
         QVERIFY(nativeRowHeight < 32);
+        const auto floatingSnapshot = w.live()->snapshot();
+        const auto* floatingControl = floatingSnapshot.tree.byName("floatingchat.chatoutput");
+        QVERIFY(floatingControl);
+        QCOMPARE(QString::fromStdString(floatingControl->top), QStringLiteral("floatingchat"));
+        const QRect floatingChatBounds = floatingChat->geometry();
         auto* scene = new QLabel(&w);
         scene->setGeometry(0, 0, w.width() / 2, w.height());
         scene->setAlignment(Qt::AlignCenter);
@@ -1432,6 +1450,7 @@ window "chatpane"
         QTRY_VERIFY_WITH_TIMEOUT(w.statusCollapsedNow(), 3000);
         if (!shots.isEmpty()) QVERIFY(w.grab().save(QDir(shots).filePath("vg-dmf-chat-collapsed.png")));
         assertChatAboveFooter();
+        QCOMPARE(floatingChat->geometry(), floatingChatBounds);
         QVERIFY(status->isVisible());
         QVERIFY(!collapse->isVisible());
         QVERIFY(!info->isVisible());
@@ -1453,6 +1472,7 @@ window "chatpane"
         QCOMPARE(status->height(), nativeRowHeight);
         QCOMPARE(chat->geometry().top(), status->geometry().bottom() + 1);
         assertChatAboveFooter();
+        QCOMPARE(floatingChat->geometry(), floatingChatBounds);
         checkToolbarCentered(true);
         if (!shots.isEmpty()) QVERIFY(w.grab().save(QDir(shots).filePath("vg-dmf-row-collapsed-resized.png")));
         QVERIFY(w.live()->setSplitter("main.mainvsplit", 45));
@@ -1460,6 +1480,7 @@ window "chatpane"
         checkToolbarCentered(true);
         QCOMPARE(chat->geometry().top(), status->geometry().bottom() + 1);
         assertChatAboveFooter();
+        QCOMPARE(floatingChat->geometry(), floatingChatBounds);
         if (!shots.isEmpty()) QVERIFY(w.grab().save(QDir(shots).filePath("vg-dmf-row-collapsed-main-split-45.png")));
         QVERIFY(w.live()->setSplitter("main.mainvsplit", 50));
         w.syncFromLive();

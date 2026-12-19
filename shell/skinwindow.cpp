@@ -943,7 +943,7 @@ void SkinWindow::apply(const skin::SkinSnapshot& s) {
         QRect next(geometry.x0, geometry.y0 + top, geometry.dx(), geometry.dy());
         // A top-row Menu and Status button share the compact toolbar. Keep the chat
         // immediately below that toolbar instead of adding another restore-only row.
-        if (compact_ && statusApplied_ && !statusSplit_.vert &&
+        if (compact_ && statusApplied_ && c.top.empty() && !statusSplit_.vert &&
             skin::nameHas(c.name, {"chat", "output"}) && c.type == "BROWSER") {
             QWidget* topMenu = nullptr;
             for (const auto& [key, row] : folds_) {
@@ -1231,7 +1231,9 @@ void SkinWindow::apply(const skin::SkinSnapshot& s) {
             }
         }
         for (const skin::Control& c : s.tree.controls) {
-            if (c.type != "BROWSER" || !skin::nameHas(c.name, {"chat", "output"}) || c.rect.empty()) continue;
+            if (!c.top.empty() || c.type != "BROWSER" || !skin::nameHas(c.name, {"chat", "output"}) ||
+                c.rect.empty())
+                continue;
             const std::string controlKey = c.window + "." + c.name;
             const auto it = widgets_.find(controlKey);
             if (it == widgets_.end()) continue;
