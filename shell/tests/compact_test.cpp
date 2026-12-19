@@ -1304,6 +1304,36 @@ window "chatpane"
         auto* collapse = w.findChild<QPushButton*>("statusHideButton");
         QVERIFY(status);
         QVERIFY(collapse);
+        int leftMargin = -1, rightMargin = -1;
+        auto checkToolbarCentered = [&](bool collapsed) {
+            fugue::skin::Rect pane;
+            for (const fugue::skin::Splitter& splitter : w.live()->snapshot().tree.splitters)
+                if (splitter.path == "rpane.rpanewindow") pane = splitter.box;
+            QVERIFY(!pane.empty());
+            QRect group = text->geometry().united(infoMode->geometry()).united(menu->geometry()).united(status->geometry());
+            if (!collapsed) {
+                QVERIFY(collapse->isVisible());
+                group = group.united(collapse->geometry());
+            } else {
+                QVERIFY(collapse->isHidden());
+            }
+            QCOMPARE(text->y(), infoMode->y());
+            QCOMPARE(text->y(), menu->y());
+            QCOMPARE(text->y(), status->y());
+            if (!collapsed) QCOMPARE(text->y(), collapse->y());
+            leftMargin = group.left() - pane.x0;
+            rightMargin = pane.x1 - (group.right() + 1);
+            QVERIFY2(leftMargin >= 0 && rightMargin >= 0, "shared toolbar must stay inside the live right-pane bounds");
+            QVERIFY2(qAbs(leftMargin - rightMargin) <= 1,
+                     qPrintable(QStringLiteral("shared toolbar margins are not centered: left=%1 right=%2")
+                                    .arg(leftMargin).arg(rightMargin)));
+            qInfo() << "vg DMF shared-row margins" << (collapsed ? "collapsed" : "expanded")
+                    << leftMargin << rightMargin;
+            QCOMPARE(infoMode->x() - (text->x() + text->width()), 4);
+            QCOMPARE(menu->x() - (infoMode->x() + infoMode->width()), 3);
+            QCOMPARE(status->x() - (menu->x() + menu->width()), 4);
+            if (!collapsed) QCOMPARE(collapse->x() - (status->x() + status->width()), 4);
+        };
         if (!shots.isEmpty()) QVERIFY(w.grab().save(QDir(shots).filePath("vg-dmf-row-expanded-current.png")));
         const QPoint menuTop = menu->mapTo(&w, QPoint(0, 0));
         const QPoint statusTop = status->mapTo(&w, QPoint(0, 0));
@@ -1322,6 +1352,7 @@ window "chatpane"
         QCOMPARE(menu->height(), nativeRowHeight);
         QCOMPARE(status->height(), nativeRowHeight);
         QCOMPARE(collapse->height(), nativeRowHeight);
+        checkToolbarCentered(false);
         QVERIFY(w.statusBarHeight() == 0);
         const QRect row = menu->geometry().united(status->geometry()).united(collapse->geometry())
                               .united(text->geometry()).united(infoMode->geometry());
@@ -1366,6 +1397,15 @@ window "chatpane"
         QCOMPARE(menu->height(), nativeRowHeight);
         QCOMPARE(status->height(), nativeRowHeight);
         QCOMPARE(chat->geometry().top(), status->geometry().bottom() + 1);
+        checkToolbarCentered(true);
+        if (!shots.isEmpty()) QVERIFY(w.grab().save(QDir(shots).filePath("vg-dmf-row-collapsed-resized.png")));
+        QVERIFY(w.live()->setSplitter("main.mainvsplit", 45));
+        w.syncFromLive();
+        checkToolbarCentered(true);
+        QCOMPARE(chat->geometry().top(), status->geometry().bottom() + 1);
+        if (!shots.isEmpty()) QVERIFY(w.grab().save(QDir(shots).filePath("vg-dmf-row-collapsed-main-split-45.png")));
+        QVERIFY(w.live()->setSplitter("main.mainvsplit", 50));
+        w.syncFromLive();
         QVERIFY(!chat->geometry().intersects(QRect(status->geometry().topLeft(), status->geometry().size())));
         if (!shots.isEmpty()) QVERIFY(w.grab().save(QDir(shots).filePath("vg-dmf-row-collapsed.png")));
         status->click();

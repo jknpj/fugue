@@ -1124,6 +1124,94 @@ void SkinWindow::apply(const skin::SkinSnapshot& s) {
             }
             break;
         }
+
+        QWidget* topMenu = nullptr;
+        for (const auto& [key, row] : folds_) {
+            Q_UNUSED(key);
+            if (row.button && row.button->y() <= toolbarY + 4) {
+                topMenu = row.button;
+                break;
+            }
+        }
+        if (topMenu && statusShow_) {
+            QList<QWidget*> rowWidgets{topMenu, statusShow_};
+            if (statusHide_ && statusHide_->isVisible()) rowWidgets.append(statusHide_);
+            for (const skin::Control& c : s.tree.controls) {
+                if (c.type != "BUTTON" || c.window != toolbarWindow || !c.top.empty() || !c.visible || c.offPane ||
+                    c.rect.empty() || c.rect.y0 > 4 || folded_.count(c.window + "." + c.name))
+                    continue;
+                const auto it = widgets_.find(c.window + "." + c.name);
+                if (it != widgets_.end() && it->second->isVisible()) rowWidgets.append(it->second);
+            }
+
+            auto boundsOfRow = [&] {
+                QRect bounds;
+                for (QWidget* button : rowWidgets)
+                    bounds = bounds.isNull() ? button->geometry() : bounds.united(button->geometry());
+                return bounds;
+            };
+            const int paneLeft = statusSplit_.box.x0;
+            const int paneRight = statusSplit_.box.x1;
+            int excess = boundsOfRow().width() - std::max(0, paneRight - paneLeft);
+            if (excess > 0) {
+                // Keep the native Text/Info actions and their widths; compact link/status controls
+                // yield width first if the pane cannot hold the normal toolbar.
+                auto* menuButton = qobject_cast<QPushButton*>(topMenu);
+                auto contentWidth = [](QWidget* button) {
+                    auto* push = qobject_cast<QPushButton*>(button);
+                    if (!push) return 1;
+                    return push->fontMetrics().horizontalAdvance(push->text()) +
+                           (push->icon().isNull() ? 0 : push->iconSize().width()) + 16;
+                };
+                QList<QWidget*> shrinkOrder{topMenu, statusShow_};
+                if (statusHide_ && statusHide_->isVisible()) shrinkOrder.append(statusHide_);
+                for (QWidget* button : rowWidgets)
+                    if (button != topMenu && button != statusShow_ && button != statusHide_) shrinkOrder.append(button);
+                for (QWidget* button : shrinkOrder) {
+                    if (excess <= 0) break;
+                    const int floor = std::min(button->width(), std::max(32, contentWidth(button)));
+                    const int reduction = std::min(excess, button->width() - floor);
+                    button->resize(button->width() - reduction, button->height());
+                    excess -= reduction;
+                }
+                // Extremely narrow panes can fall below text-based minimums; preserve every
+                // button/action and use the available width rather than allowing off-pane controls.
+                for (QWidget* button : shrinkOrder) {
+                    if (excess <= 0) break;
+                    const int reduction = std::min(excess, std::max(0, button->width() - 1));
+                    button->resize(button->width() - reduction, button->height());
+                    excess -= reduction;
+                }
+                std::sort(rowWidgets.begin(), rowWidgets.end(),
+                          [](QWidget* a, QWidget* b) { return a->x() < b->x(); });
+                QVector<int> gaps;
+                for (qsizetype i = 1; i < rowWidgets.size(); ++i)
+                    gaps.append(std::max(0, rowWidgets[i]->x() - rowWidgets[i - 1]->geometry().right() - 1));
+                for (qsizetype i = gaps.size() - 1; excess > 0 && i >= 0; --i) {
+                    const int reduction = std::min(excess, gaps[i]);
+                    gaps[i] -= reduction;
+                    excess -= reduction;
+                }
+                int x = rowWidgets.isEmpty() ? paneLeft : rowWidgets.front()->x();
+                for (qsizetype i = 0; i < rowWidgets.size(); ++i) {
+                    rowWidgets[i]->move(x, rowWidgets[i]->y());
+                    x += rowWidgets[i]->width() + (i < gaps.size() ? gaps[i] : 0);
+                }
+            }
+            const QRect row = boundsOfRow();
+            const int lowShift = paneLeft - row.left();
+            const int highShift = paneRight - 1 - row.right();
+            if (lowShift <= highShift) {
+                const int centeredShift = (paneLeft + paneRight - row.left() - row.right() - 1) / 2;
+                const int shift = std::clamp(centeredShift, lowShift, highShift);
+                for (QWidget* button : rowWidgets) button->move(button->x() + shift, button->y());
+            } else {
+                // If even content-sized compact controls cannot fit, pin the group to the pane
+                // edge rather than letting a control drift off-screen.
+                const int shift = lowShift;
+                for (QWidget* button : rowWidgets) button->move(button->x() + shift, button->y());
+            }
+        }
     }
     if (nativeStatusToolbar_ && statusApplied_ && statusShow_) {
         const int rowBottom = std::max(statusShow_->geometry().bottom(),
