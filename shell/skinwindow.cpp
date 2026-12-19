@@ -905,14 +905,29 @@ void SkinWindow::apply(const skin::SkinSnapshot& s) {
         int top = parent == this ? menuBarHeight() : 0;
         const auto& geometry = c.type == "BUTTON" ? c.full : c.rect;
         QRect next(geometry.x0, geometry.y0 + top, geometry.dx(), geometry.dy());
-        // Compact mode keeps the collapsed status pane's restore affordance out of the
-        // native chat surface by reserving a row at that surface's leading edge.
+        // A top-row Menu and Status button share the compact toolbar. Keep the chat
+        // immediately below that toolbar instead of adding another restore-only row.
         if (compact_ && statusApplied_ && !statusSplit_.vert &&
             skin::nameHas(c.name, {"chat", "output"}) && c.type == "BROWSER") {
-            const skin::Rect chat = skin::reserveStatusRestoreRow(
-                {next.x(), next.y(), next.x() + next.width(), next.y() + next.height()});
-            next.setY(chat.y0);
-            next.setHeight(chat.dy());
+            QWidget* topMenu = nullptr;
+            for (const auto& [key, row] : folds_) {
+                Q_UNUSED(key);
+                if (row.button && row.button->y() <= menuBarHeight() + 4) {
+                    topMenu = row.button;
+                    break;
+                }
+            }
+            const bool sharedTopRow = topMenu && statusSplit_.box.x1 >= topMenu->geometry().right() + 1 + 100;
+            if (sharedTopRow) {
+                const int rowBottom = topMenu->geometry().bottom() + 1;
+                next.setY(std::max(next.y(), rowBottom));
+                next.setHeight(std::max(0, next.height() - (next.y() - geometry.y0 - top)));
+            } else {
+                const skin::Rect chat = skin::reserveStatusRestoreRow(
+                    {next.x(), next.y(), next.x() + next.width(), next.y() + next.height()});
+                next.setY(chat.y0);
+                next.setHeight(chat.dy());
+            }
         }
         w->setGeometry(next);
         if (c.type == "BUTTON") {
@@ -1554,7 +1569,11 @@ void SkinWindow::foldButtons(const skin::SkinSnapshot& s) {
                     if (it == folds_.end()) return;
                     QStringList labels = it->second.labels;
                     const QStringList commands = it->second.commands;
-                    if (statusToggleAvailable()) labels << (statusApplied_ ? QStringLiteral("Show status") : QStringLiteral("Hide status"));
+                    const bool pageOwnsStatusToggle = std::any_of(folds_.begin(), folds_.end(), [this](const auto& entry) {
+                        return entry.second.button && entry.second.button->y() <= menuBarHeight() + 4;
+                    });
+                    if (statusToggleAvailable() && !pageOwnsStatusToggle)
+                        labels << (statusApplied_ ? QStringLiteral("Show status") : QStringLiteral("Hide status"));
                     CompactListPopup::open(it->second.button, labels, -1, [this, commands](int i) {
                         if (i == int(commands.size())) return toggleStatusPane();  // the extra entry
                         if (i < 0 || i >= int(commands.size()) || commands[i].isEmpty()) return;
@@ -1564,7 +1583,10 @@ void SkinWindow::foldButtons(const skin::SkinSnapshot& s) {
                 fr.button = mb;
             }
             const skin::Rect u = skin::unionOf(buttons, row);
-            fr.button->setGeometry(u.x0, u.y0 + menuBarHeight(), u.dx(), u.dy());
+            const bool topRow = u.y0 <= 4;
+            const int menuWidth = topRow ? std::clamp(fr.button->sizeHint().width(), 88, 120) : u.dx();
+            const int menuHeight = topRow ? std::max(44, u.dy()) : u.dy();
+            fr.button->setGeometry(u.x0, u.y0 + menuBarHeight(), menuWidth, menuHeight);
             fr.button->show();
             fr.button->raise();
             next[first] = std::move(fr);
@@ -1589,7 +1611,8 @@ void SkinWindow::placeStatusShowButton() {
         statusShow_->setAccessibleName(QStringLiteral("Show status"));
         connect(statusShow_, &QPushButton::clicked, this, &SkinWindow::toggleStatusPane);
     }
-    // The pane has no size; compact mode reserves a row before horizontal native chat surfaces.
+    // When the skin has a top native toolbar, put Status beside its content-sized Menu button.
+    // Layouts without that toolbar retain the restore-row fallback below.
     const bool vert = statusSplit_.vert;
     compactIcon::Glyph arrow;  // drawn: points the way the pane opens
     if (vert)
@@ -1600,12 +1623,27 @@ void SkinWindow::placeStatusShowButton() {
     statusShow_->setIconSize(QSize(statusShow_->fontMetrics().height(), statusShow_->fontMetrics().height()));
     statusShow_->setText(QStringLiteral("Status"));
     statusShow_->setToolTip(QStringLiteral("Show status"));
-    const int h = skin::kStatusRestoreRow;
     const skin::Rect& box = statusSplit_.box;
     int w = 112, x = box.x0, y = box.y0 + menuBarHeight();
-    if (!vert) w = std::max(0, box.dx());
+    QWidget* topMenu = nullptr;
+    for (const auto& [key, row] : folds_) {
+        Q_UNUSED(key);
+        if (row.button && row.button->y() <= menuBarHeight() + 4) {
+            topMenu = row.button;
+            break;
+        }
+    }
+    const bool sharedTopRow = !vert && topMenu &&
+        box.x1 >= topMenu->geometry().right() + 1 + 100;
+    if (sharedTopRow) {
+        w = 100;
+        x = topMenu->geometry().right() + 5;
+        y = topMenu->geometry().y();
+    } else if (!vert) {
+        w = std::max(0, box.dx());
+    }
     else if (!statusFirst_) x = box.x1 - w;
-    statusShow_->setGeometry(x, y, w, h);
+    statusShow_->setGeometry(x, y, w, skin::kStatusRestoreRow);
     statusShow_->show();
     statusShow_->raise();
 }

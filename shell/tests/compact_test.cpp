@@ -2,6 +2,7 @@
 // tab dropdown (native and in a stat-browser page) and what is remembered. Desktop behaviour with the mode off is
 // covered by the other suites; here FUGUE_COMPACT forces it on.
 #include <QApplication>
+#include <QFontDatabase>
 #include <cmath>
 #include <QListWidget>
 #include <QPushButton>
@@ -1088,15 +1089,27 @@ window "chatpane"
         if (!shots.isEmpty()) QVERIFY(w.grab().save(QDir(shots).filePath("status-browser-expanded.png")));
         w.toggleStatusPane();
         auto* restore = w.statusShowButton();
+        auto* menu = qobject_cast<QPushButton*>(w.compactMenuButton("linkpane.b1"));
         QVERIFY(restore && restore->isVisible());
+        QVERIFY(menu && menu->isVisible());
+        QVERIFY(menu->width() <= 120);  // Menu is content-sized, not stretched across the row
+        QVERIFY(menu->height() >= 44);
+        const int latinFont = QFontDatabase::addApplicationFont(QStringLiteral("C:/Windows/Fonts/arial.ttf"));
+        if (latinFont >= 0) {
+            const QFont readable(QFontDatabase::applicationFontFamilies(latinFont).first(), 10);
+            menu->setFont(readable);
+            restore->setFont(readable);
+        }
+        QCOMPARE(restore->geometry().top(), menu->geometry().top());
+        QVERIFY(restore->geometry().left() > menu->geometry().right());
         QCOMPARE(restore->height(), fugue::skin::kStatusRestoreRow);
-        QVERIFY(restore->geometry().top() + restore->height() <= chat->geometry().top());
-        QVERIFY(chat->geometry().top() >= fugue::skin::kStatusRestoreRow);
+        QCOMPARE(chat->geometry().top(), std::max(restore->geometry().bottom(), menu->geometry().bottom()) + 1);
         if (!shots.isEmpty()) QVERIFY(w.grab().save(QDir(shots).filePath("status-browser-collapsed.png")));
 
         QTest::mouseClick(restore, Qt::LeftButton, {}, restore->rect().center());
         QVERIFY(!restore->isVisible());
-        QVERIFY(chat->geometry().top() > fugue::skin::kStatusRestoreRow);
+        QCOMPARE(chat->geometry().top(), expandedTop);
+        if (!shots.isEmpty()) QVERIFY(w.grab().save(QDir(shots).filePath("status-browser-expanded.png")));
 
         w.toggleStatusPane();
         QVERIFY(restore->isVisible());
@@ -1229,10 +1242,9 @@ window "chatpane"
         auto* popup = w.findChild<QWidget*>("compactPopup");
         QVERIFY(popup);
         auto* list = popup->findChild<QListWidget*>();
-        QCOMPARE(list->count(), 6);  // the four buttons, the icon-only one beside them, and the status entry
+        QCOMPARE(list->count(), 5);  // the four buttons and icon-only one; the page owns status controls
         QCOMPARE(list->item(2)->text(), QString("Forum"));
         QCOMPARE(list->item(4)->text(), QString("Discord"));  // a dot-command: named after the button's own id
-        QCOMPARE(list->item(5)->text(), QString("Hide status"));
         QTest::mouseClick(list->viewport(), Qt::LeftButton, {}, list->visualItemRect(list->item(2)).center());
         QCOMPARE(commands.count(), 1);
         QCOMPARE(commands.first().first().toString(), QString("forum"));  // the button's own command ran
@@ -1242,25 +1254,22 @@ window "chatpane"
         QCOMPARE(split, std::string("50"));
         QVERIFY(w.statusToggleAvailable());
         QVERIFY(!w.statusShowButton() || !w.statusShowButton()->isVisible());
-        // the menu's own entry collapses it (the divider itself is untouched: it only drags, as before)
+        // The status pane's own control collapses it; the native Menu does not duplicate that entry.
         QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);  // the first popup is gone
-        menu->click();
-        popup = w.findChild<QWidget*>("compactPopup");
-        QVERIFY(popup);
-        list = popup->findChild<QListWidget*>();
-        list->scrollToItem(list->item(5));
-        QTest::mouseClick(list->viewport(), Qt::LeftButton, {}, list->visualItemRect(list->item(5)).center());
+        auto* infoPanel = w.findChild<StatPanelWidget*>();
+        QVERIFY(infoPanel && infoPanel->statusToggleButton()->isVisibleTo(&w));
+        infoPanel->statusToggleButton()->click();
         QVERIFY(w.live()->winget("main.split", "splitter", split));
         QCOMPARE(split, std::string("0"));  // the status pane is the first side
         QVERIFY(compact::statusCollapsed());
         QVERIFY(w.statusCollapsedNow());
         QVERIFY(w.statusShowButton() && w.statusShowButton()->isVisible());  // the way back
-        // the menu now offers to show it (the closed popup is gone once its deferred delete has run)
+        // The restore button shares the top row; the native Menu has no duplicate Show status item.
         QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
         menu->click();
         popup = w.findChild<QWidget*>("compactPopup");
         list = popup->findChild<QListWidget*>();
-        QCOMPARE(list->item(5)->text(), QString("Show status"));
+        QCOMPARE(list->count(), 5);
         popup->close();
         w.statusShowButton()->click();
         QVERIFY(w.live()->winget("main.split", "splitter", split));
@@ -1268,8 +1277,6 @@ window "chatpane"
         QVERIFY(!compact::statusCollapsed());
         QVERIFY(!w.statusShowButton()->isVisible());
         // the toggle beside the tab dropdown of the native panel
-        auto* infoPanel = w.findChild<StatPanelWidget*>();
-        QVERIFY(infoPanel);
         QVERIFY(infoPanel->statusToggleButton()->isVisibleTo(&w));
         infoPanel->statusToggleButton()->click();
         QVERIFY(w.live()->winget("main.split", "splitter", split));
